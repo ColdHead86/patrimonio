@@ -1,51 +1,22 @@
-/* sw.js — Guarda la app en el teléfono para que funcione sin conexión.
-   No guarda ni envía tus datos: esos viven en IndexedDB. */
-'use strict';
-
-const VERSION = 'patrimonio-v1.0.0';
-const ARCHIVOS = [
-  './',
-  'index.html',
-  'styles.css',
-  'manifest.webmanifest',
-  'js/xlsx-lite.js',
-  'js/modelo.js',
-  'js/app.js',
-  'fonts/onest.woff2',
-  'icons/icon-192.png',
-  'icons/icon-512.png',
-  'icons/maskable-512.png'
-];
-
-self.addEventListener('install', function (e) {
-  e.waitUntil(caches.open(VERSION).then(function (c) {
-    return c.addAll(ARCHIVOS.map(function (u) { return new Request(u, { cache: 'reload' }); }));
-  }));
+/* Patrimonio: funciona sin señal con la última versión descargada. Cambia VERSION al publicar cambios. */
+var VERSION = "patrimonio-4.0.0";
+var ARCHIVOS = ["./", "./index.html", "./app.js", "./manifest.webmanifest", "./onest.woff2", "./icon-192.png", "./icon-512.png", "./maskable-512.png"];
+self.addEventListener("install", function (e) {
+  e.waitUntil(caches.open(VERSION).then(function (c) { return c.addAll(ARCHIVOS); }));
+  self.skipWaiting();
 });
-
-self.addEventListener('activate', function (e) {
-  e.waitUntil(caches.keys().then(function (claves) {
-    return Promise.all(claves.filter(function (k) { return k.indexOf('patrimonio-') === 0 && k !== VERSION; })
-      .map(function (k) { return caches.delete(k); }));
-  }).then(function () { return self.clients.claim(); }));
+self.addEventListener("activate", function (e) {
+  e.waitUntil(caches.keys().then(function (ks) { return Promise.all(ks.filter(function (k) { return k !== VERSION; }).map(function (k) { return caches.delete(k); })); }));
+  self.clients.claim();
 });
-
-self.addEventListener('message', function (e) {
-  if (e.data && e.data.tipo === 'activar') self.skipWaiting();
-});
-
-self.addEventListener('fetch', function (e) {
-  const req = e.request;
-  if (req.method !== 'GET') return;
-  const url = new URL(req.url);
-  if (url.origin !== self.location.origin) return;
-  if (req.mode === 'navigate') {
-    e.respondWith(caches.match('index.html', { ignoreSearch: true }).then(function (r) {
-      return r || fetch(req);
-    }).catch(function () { return caches.match('index.html'); }));
-    return;
-  }
-  e.respondWith(caches.match(req, { ignoreSearch: true }).then(function (r) {
-    return r || fetch(req);
+self.addEventListener("fetch", function (e) {
+  var u = new URL(e.request.url);
+  if (e.request.method !== "GET" || u.origin !== location.origin) return;
+  e.respondWith(fetch(e.request).then(function (r) {
+    var copia = r.clone();
+    caches.open(VERSION).then(function (c) { c.put(e.request, copia); });
+    return r;
+  }).catch(function () {
+    return caches.match(e.request).then(function (r) { return r || caches.match("./index.html"); });
   }));
 });
