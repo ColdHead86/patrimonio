@@ -4,7 +4,7 @@
   "description": "Patrimonio personal conectado a la planilla de inversiones",
   "lang": "es-CL",
   "id": "./",
-  "start_url": "./#inicio",
+  "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "background_color": "#EDF0F5",

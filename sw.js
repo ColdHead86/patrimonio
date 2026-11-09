@@ -1,6 +1,6 @@
 /* Patrimonio: funciona sin señal con la última versión descargada. Cambia VERSION al publicar cambios. */
-var VERSION = "patrimonio-4.0.0";
-var ARCHIVOS = ["./", "./index.html", "./app.js", "./manifest.webmanifest", "./onest.woff2", "./icon-192.png", "./icon-512.png", "./maskable-512.png"];
+var VERSION = "patrimonio-5.0.0";
+var ARCHIVOS = ["./", "./index.html", "./app.js", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./maskable-512.png"];
 self.addEventListener("install", function (e) {
   e.waitUntil(caches.open(VERSION).then(function (c) { return c.addAll(ARCHIVOS); }));
   self.skipWaiting();
