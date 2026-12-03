@@ -3,7 +3,7 @@
 (function () {
 "use strict";
 
-var VERSION = "5.2.1";
+var VERSION = "5.2.2";
 var K = { datos: "patrimonio4.datos", con: "patrimonio4.conexion", cola: "patrimonio4.cola", base: "patrimonio4.base", pref: "patrimonio4.pref" };
 var TABLAS = ["mov", "sal", "cta", "act", "pre", "cie", "par", "fot"];
 var LLAVE = { mov: "id", sal: "id", cta: "cuenta", act: "id", pre: "ticker", cie: "fecha", par: "clave", fot: "fecha" };
@@ -289,6 +289,9 @@ function migrar() {
     if (d) S.sal.push({ id: "Crédito hipotecario|" + hoy, fecha: hoy, cuenta: "Crédito hipotecario", valor: d, moneda: "UF", nota: "Desde los supuestos de la v4", actualizado: "" });
   }
   if (!existe(function (c) { return c.plataforma === "Reity"; })) nueva({ cuenta: "Reity", plataforma: "Reity", tipo: "manual", instrumento: "Tokens inmobiliarios", bloque: "Vivienda", clase: "Inmobiliario tokenizado", regimen: "", nota: "Tokens a la venta en el mercado secundario; lo que se reciba va al carril Vivienda." });
+  var parNuevo = function (k, v, nota) { if (!S.par.some(function (x) { return x.clave === k; })) { S.par.push({ clave: k, valor: v, nota: nota, actualizado: "" }); cambio = true; } };
+  parNuevo("meta_parcial", 0.4, "Meta intermedia: parte del gasto objetivo que quieres cubrir primero con rentas y retiros (por ejemplo, 40%).");
+  parNuevo("dias_caja_vieja", 60, "Días después de los cuales la caja de una corredora se marca para confirmar.");
   if (!existe(function (c) { return c.plataforma === "Buda"; })) nueva({ cuenta: "Buda (cripto)", plataforma: "Buda", tipo: "manual", instrumento: "Criptomonedas", bloque: "Otros activos", clase: "Cripto", regimen: "", nota: "Valor en pesos que muestra Buda." });
   return cambio;
 }
@@ -425,6 +428,8 @@ function modelo() {
   var r = par("retorno_real", 0.05), pmt = par("aporte_mensual_lf", 0) * 12, anios = null;
   if (perim >= objetivo) anios = 0;
   else if (r > 0 && (perim + pmt / r) > 0) anios = Math.log((objetivo + pmt / r) / (perim + pmt / r)) / Math.log(1 + r);
+  var mp = par("meta_parcial", 0.4), objP = Math.max(0, (gasto * mp - rentaDepto) * 12) / tasa, aniosP = null;
+  if (objP > 0) { if (perim >= objP) aniosP = 0; else if (r > 0 && (perim + pmt / r) > 0) aniosP = Math.log((objP + pmt / r) / (perim + pmt / r)) / Math.log(1 + r); }
   var edadObj = par("edad_objetivo", 50), N = Math.max(0.5, edadObj - edad), gN = Math.pow(1 + r, N);
   var aporteReq = Math.max(0, (objetivo - perim * gN) * r / (gN - 1)) / 12;
   /* dividendos */
@@ -438,7 +443,7 @@ function modelo() {
   pos.forEach(function (p) { p.pesoCarril = p.bloque === "Carril renta" && carril ? p.clp / carril : null; });
   var M = { tc: tc, uf: uf, hoy: hoy, pos: pos, ctas: ctas, bloques: bl, total: total, inmob: inmob, patrimonio: total + inmob, grupos: grupos,
     lf: { perim: perim, objetivo: objetivo, avance: objetivo ? perim / objetivo : 0, gasto: gasto, rentaDepto: rentaDepto, tasa: tasa, r: r, pmt: pmt / 12,
-      anios: anios, edad: edad, edadLlega: anios == null ? null : edad + anios, edadObj: edadObj, aporteReq: aporteReq, incluyeJub: incluyeJub },
+      anios: anios, edad: edad, edadLlega: anios == null ? null : edad + anios, edadObj: edadObj, aporteReq: aporteReq, incluyeJub: incluyeJub, mp: mp, objP: objP, avanceP: objP ? perim / objP : 0, aniosP: aniosP, edadLlegaP: aniosP == null ? null : edad + aniosP },
     div: { cobrados: cobrados, estimado: estimado, cobG: cobG, estG: estG }, espec: espec, carril: carril };
   M.alertas = alertas(M);
   M.pend = pendientes(M);
@@ -925,7 +930,9 @@ function estResumen() {
   var lf = M.lf, llega = lf.anios == null ? "—" : lf.anios === 0 ? "ya" : "a los " + Math.round(lf.edadLlega) + " años";
   h += '<section class="card" data-info="lf"><div class="card-h"><h2>Libertad financiera</h2></div><div class="lf-n"><b class="num">' + pct(lf.avance) + '</b><span class="sub" style="margin:0">del capital objetivo</span></div><div class="tk" aria-hidden="true"><i style="width:' + Math.min(100, lf.avance * 100).toFixed(2) + '%"></i></div>' +
     kv("Perímetro invertido" + (lf.incluyeJub ? " (con APV)" : ""), pesos(lf.perim)) + kv("Capital objetivo", pesos(lf.objetivo)) + kv("Con " + pesosSin(lf.pmt) + " al mes y " + pct(lf.r, 0) + " real", "llegas " + llega) +
-    kv("Para llegar a los " + lf.edadObj + " años", pesos(lf.aporteReq) + " al mes", "tot") + '<p class="note">La renta pasiva de hoy cubre ' + pct(lf.gasto ? (M.div.estimado / 12 + lf.rentaDepto) / lf.gasto : 0) + " del gasto objetivo, contando el arriendo neto del departamento.</p></section>";
+    kv("Para llegar a los " + lf.edadObj + " años", pesos(lf.aporteReq) + " al mes", "tot") +
+    (lf.objP ? '<h3 style="margin:14px 0 4px;font-size:14px">Meta intermedia: cubrir ' + pct(lf.mp, 0) + " del gasto</h3>" + '<div class="tk" aria-hidden="true"><i style="width:' + Math.min(100, lf.avanceP * 100).toFixed(2) + '%"></i></div>' +
+      kv("Capital de la meta intermedia", pesos(lf.objP)) + kv("Avance", pct(lf.avanceP)) + kv("Con tu aporte actual", lf.aniosP == null ? "—" : lf.aniosP === 0 ? "ya llegaste" : "llegas a los " + Math.round(lf.edadLlegaP) + " años") : "") + '<p class="note">La renta pasiva de hoy cubre ' + pct(lf.gasto ? (M.div.estimado / 12 + lf.rentaDepto) / lf.gasto : 0) + " del gasto objetivo, contando el arriendo neto del departamento.</p></section>";
   /* alertas */
   if (M.alertas.length) {
     var al = M.alertas.slice(0, ui.verAlertas ? 99 : 4).map(alertaHtml).join("");
@@ -1161,7 +1168,7 @@ function vistaAjustes() {
     return '<button type="button" class="rec" data-act="precio" data-v="' + esc(p.ticker) + '"><span class="grow"><span class="t">' + esc(p.ticker) + '</span><span class="d">' + esc((p.fuente || "sin fuente") + " · " + fechaCorta(p.fecha)) + (viejo ? ' · <b style="color:var(--crit)">desactualizado</b>' : "") + '</span></span><b class="num">' + (p.moneda === "USD" ? usdSin(p.precio) : "$" + num(p.precio, 2)) + "</b></button>";
   }).join("");
   h += '<section class="card" data-info="precios"><div class="card-h"><h2>Precios</h2></div><p class="sub">Se actualizan solos cada día a las 9:00 y a las 19:00. Toca uno para corregirlo a mano.</p>' + precios + "</section>";
-  h += '<section class="card"><div class="card-h"><h2>Supuestos</h2></div>' + S.par.map(function (p) { return '<button type="button" class="rec" data-act="par" data-v="' + esc(p.clave) + '"><span class="grow"><span class="t">' + esc(etiquetaPar(p.clave)) + '</span><span class="d">' + esc(p.nota || "") + '</span></span><b class="num">' + esc(valorPar(p)) + "</b></button>"; }).join("") + "</section>";
+  h += '<section class="card"><div class="card-h"><h2>Supuestos</h2></div>' + S.par.filter(function (p) { return !PAR_OCULTOS[p.clave]; }).map(function (p) { return '<button type="button" class="rec" data-act="par" data-v="' + esc(p.clave) + '"><span class="grow"><span class="t">' + esc(etiquetaPar(p.clave)) + '</span><span class="d">' + esc(p.nota || "") + '</span></span><b class="num">' + esc(valorPar(p)) + "</b></button>"; }).join("") + "</section>";
   GRUPOS.forEach(function (G) {
     var cs = S.cta.filter(function (c) { return grupoDe(c.plataforma) === G.k; }).sort(function (a, b) { return n(a.orden) - n(b.orden); });
     var as = S.act.filter(function (a) { return grupoDe(a.plataforma) === G.k && a.estado !== "Cerrada"; });
@@ -1180,10 +1187,12 @@ function vistaAjustes() {
 }
 var ETQ = { fecha_nacimiento: "Fecha de nacimiento", edad_objetivo: "Edad objetivo", gasto_mensual: "Gasto mensual objetivo", tasa_retiro: "Tasa de retiro", retorno_real: "Retorno real esperado",
   aporte_mensual_lf: "Aporte mensual a libertad financiera", aporte_apv: "Aporte mensual APV-A", incluir_jubilacion: "Incluir APV en libertad financiera", techo_accion: "Techo por acción",
-  techo_especulativo: "Techo del bolsillo especulativo", depto_valor_uf: "Departamento: valor (v4)", depto_deuda_uf: "Departamento: deuda (v4)", depto_renta_neta_uf: "Departamento: arriendo neto",
+  techo_especulativo: "Techo del bolsillo especulativo", meta_parcial: "Meta intermedia de libertad financiera", depto_valor_uf: "Departamento: valor (v4)", depto_deuda_uf: "Departamento: deuda (v4)", depto_renta_neta_uf: "Departamento: arriendo neto",
   tasa_marginal: "Tasa marginal (Global Complementario)", retencion_eeuu: "Retención EE. UU.", dias_saldo_viejo: "Aviso de saldo antiguo", dias_precio_viejo: "Aviso de precio antiguo (días hábiles)", dias_caja_vieja: "Aviso de caja sin confirmar" };
 function etiquetaPar(k) { return ETQ[k] || k; }
-function esPct(k) { return /^(tasa_|retorno_|techo_|retencion_)/.test(k); }
+function esPct(k) { return /^(tasa_|retorno_|techo_|retencion_|meta_parcial)/.test(k); }
+/* Supuestos de la v4 que ya no se usan: el departamento y su deuda se leen de sus saldos. */
+var PAR_OCULTOS = { depto_valor_uf: 1, depto_deuda_uf: 1 };
 function valorPar(p) {
   var v = p.valor, k = p.clave;
   if (esPct(k)) return pct(v);
@@ -1681,7 +1690,7 @@ var INFO = {
   patrimonio: ["Patrimonio neto", "Inversiones de las cuatro plataformas más el departamento menos el crédito hipotecario. La rentabilidad del año usa Dietz modificado sobre las inversiones, sin contar aportes."],
   plataformas: ["Por plataforma", "Valor de hoy de cada pestaña. El cambio compara con el último cierre mensual e incluye aportes: no es rentabilidad. Los cierres antiguos se separaron por plataforma con los saldos de Fintual."],
   bloques: ["Dónde está tu plata", "Cada objetivo, cuenta y acción pertenece a un bloque de la estrategia (se cambia en Ajustes). Inmobiliario queda fuera de las inversiones."],
-  lf: ["Libertad financiera", "El perímetro suma Núcleo Racional, Carril renta y Carril FIRE (y el APV si lo activas). El capital objetivo es (gasto mensual − arriendo neto del departamento) × 12 ÷ tasa de retiro. La proyección usa tu aporte mensual y el retorno real del escenario, en pesos de hoy."],
+  lf: ["Libertad financiera", "El perímetro suma Núcleo Racional, Carril renta y Carril FIRE (y el APV si lo activas). El capital objetivo es (gasto mensual − arriendo neto del departamento) × 12 ÷ tasa de retiro. La proyección usa tu aporte mensual y el retorno real del escenario, en pesos de hoy. La meta intermedia es el capital para que, junto al arriendo neto, cubras una parte del gasto (por defecto 40%); cámbiala en Ajustes › Supuestos."],
   anio: ["El año en números", "Aportes netos y dividendos del año calendario. El resultado de mercado es el valor de hoy menos el del cierre de diciembre y menos los aportes."],
   "h-valor": ["Valor por período", "El valor al final de cada semana, mes o año sale de la foto más cercana: cierre mensual, foto diaria (la app guarda una al día) o los saldos de Fintual. Toca una barra para ver el detalle."],
   "h-rent": ["Rentabilidad", "Dietz modificado: (valor final − valor inicial − aportes) ÷ (valor inicial + 50% de los aportes). No la distorsionan los aportes. Solo hay rentabilidad donde hay valor al inicio y al final."],
@@ -1754,9 +1763,11 @@ function exportarXlsx() {
     ["Hojas", "Resumen, Posiciones, Cuentas, Mensual, Anual y las tablas originales de la planilla (Movimientos, Saldos, Cierres, Fotos, Activos, Precios, Cuentas_def, Parametros)."],
     ["Notas", "Montos en pesos salvo que la columna diga otra moneda. Rentabilidad Dietz modificado. Fechas en formato AAAA-MM-DD."]] });
   var res = [["Concepto", "Monto CLP", "% inversiones"]];
-  GRUPOS.forEach(function (G) { res.push(["Plataforma · " + G.n, Math.round(M.grupos[G.k].clp), M.total ? r4(M.grupos[G.k].fin / M.total) : ""]); });
+  GRUPOS.forEach(function (G) { res.push(["Plataforma · " + G.n + (G.k === "otros" ? " (sin el departamento)" : ""), Math.round(M.grupos[G.k].fin), M.total ? r4(M.grupos[G.k].fin / M.total) : ""]); });
+  res.push(["Inmobiliario · departamento neto de deuda", Math.round(M.inmob), ""], ["Patrimonio neto", Math.round(M.patrimonio), ""]);
   BLOQUES.forEach(function (b) { res.push(["Bloque · " + b.k, Math.round(M.bloques[b.k] || 0), b.fuera || !M.total ? "" : r4((M.bloques[b.k] || 0) / M.total)]); });
   res.push(["Libertad financiera · perímetro", Math.round(M.lf.perim), ""], ["Libertad financiera · capital objetivo", Math.round(M.lf.objetivo), ""], ["Libertad financiera · avance", r4(M.lf.avance), ""],
+    ["Libertad financiera · meta intermedia (" + Math.round(M.lf.mp * 100) + "% del gasto)", Math.round(M.lf.objP), ""], ["Libertad financiera · avance meta intermedia", r4(M.lf.avanceP), ""],
     ["Dividendos cobrados 12 meses", Math.round(M.div.cobrados), ""], ["Dividendos esperados al año", Math.round(M.div.estimado), ""]);
   H.push({ n: "Resumen", w: [40, 18, 14], f: res });
   var pos = [["Plataforma", "Ticker", "Nombre", "Bloque", "Rol", "Moneda", "Cantidad", "Costo promedio", "Precio", "Fecha precio", "Valor (moneda)", "Valor CLP", "Costo CLP", "Ganancia CLP", "Ganancia %", "Peso en plataforma", "Dividendo anual neto CLP", "Rendimiento por dividendo"]];
