@@ -3,7 +3,7 @@
 (function () {
 "use strict";
 
-var VERSION = "5.2.0";
+var VERSION = "5.2.1";
 var K = { datos: "patrimonio4.datos", con: "patrimonio4.conexion", cola: "patrimonio4.cola", base: "patrimonio4.base", pref: "patrimonio4.pref" };
 var TABLAS = ["mov", "sal", "cta", "act", "pre", "cie", "par", "fot"];
 var LLAVE = { mov: "id", sal: "id", cta: "cuenta", act: "id", pre: "ticker", cie: "fecha", par: "clave", fot: "fecha" };
@@ -1571,6 +1571,7 @@ function formCierre() {
   var h = '<p class="sub">Guarda la foto de hoy en la hoja Cierres. Hazlo el primer día hábil del mes, después de actualizar saldos y antes de los aportes nuevos.</p>' + campo("ci-fecha", "Fecha del cierre", sug, { tipo: "date" });
   h += "<div>" + BLOQUES.map(function (b) { return kv(b.k, pesos(M.bloques[b.k]) + ' <small class="q">flujo ' + pesosSin(fl.porBloque[b.k]) + "</small>"); }).join("") + kv("Inversiones", pesos(M.total), "tot") + kv("Flujo externo desde " + (ult ? fechaCorta(ult.fecha) : "el inicio"), pesos(fl.total)) + kv("Dividendos del período", pesos(fl.dividendos)) + "</div>";
   if (M.pend.some(function (x) { return x.k === "saldo" || x.k === "caja"; })) h += '<p class="note" style="color:var(--warn)">Hay saldos desactualizados: el cierre quedará con esos valores.</p>';
+  if (sug < hoy) h += '<p class="note" style="margin:0">Si cierras una fecha pasada, la app descuenta lo que anotaste después (por ejemplo, el aporte de diciembre) para que no cuente en el mes cerrado.</p>';
   h += '<button type="button" class="btn block" data-act="guardar-cierre">Guardar cierre</button>';
   abrirHoja("Cerrar mes", h);
 }
@@ -1578,10 +1579,13 @@ function guardarCierre() {
   var M = modelo(), f = val("ci-fecha");
   if (!f) return mostrarAviso("Falta la fecha.");
   var prev = null; S.cie.forEach(function (c) { if (c.fecha < f && (!prev || c.fecha > prev.fecha)) prev = c; });
-  var fl = flujosBloque(prev ? prev.fecha : "0000", M.hoy, M.tc);
-  var x = { fecha: f, tipo: "Mensual", tc: M.tc, uf: M.uf, depto_uf: Math.round(M.inmob / M.uf), dividendos: Math.round(fl.dividendos), nota: "Desde la app, con valores del " + fechaCorta(M.hoy), actualizado: "" };
-  BLOQUES.forEach(function (b) { x[b.c] = Math.round(M.bloques[b.k] || 0); if (!b.fuera) x["f_" + b.c] = Math.round(fl.porBloque[b.k] || 0); });
-  GRUPOS.forEach(function (G) { x["g_" + G.k] = Math.round(M.grupos[G.k].clp); });
+  /* Si el cierre es de una fecha pasada (ej. 30 nov cerrado el 3 dic), se descuentan los aportes, rescates y dividendos
+     anotados después de esa fecha: así no se cuentan en el mes cerrado ni dos veces en el siguiente. */
+  var hasta = f < M.hoy ? f : M.hoy, fl = flujosBloque(prev ? prev.fecha : "0000", hasta, M.tc);
+  var dB = f < M.hoy ? flujosBloque(f, M.hoy, M.tc) : null, dG = f < M.hoy ? flujosGrupo(f, M.hoy, M.tc) : null;
+  var x = { fecha: f, tipo: "Mensual", tc: M.tc, uf: M.uf, depto_uf: Math.round(M.inmob / M.uf), dividendos: Math.round(fl.dividendos), nota: "Desde la app, con valores del " + fechaCorta(M.hoy) + (dG && (dG.total || dG.dvTotal) ? ", sin los movimientos posteriores al " + fechaCorta(f) : ""), actualizado: "" };
+  BLOQUES.forEach(function (b) { x[b.c] = Math.round((M.bloques[b.k] || 0) - (dB && !b.fuera ? dB.porBloque[b.k] || 0 : 0)); if (!b.fuera) x["f_" + b.c] = Math.round(fl.porBloque[b.k] || 0); });
+  GRUPOS.forEach(function (G) { x["g_" + G.k] = Math.round(M.grupos[G.k].clp - (dG ? dG.f[G.k] + dG.dv[G.k] : 0)); });
   var j = -1; S.cie.forEach(function (c, q) { if (c.fecha === f) j = q; });
   if (j >= 0) S.cie[j] = x; else S.cie.push(x);
   cerrarHoja(true); guardar("Cierre del " + fechaLarga(f) + " guardado.");
