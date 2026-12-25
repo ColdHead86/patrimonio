@@ -3,7 +3,7 @@
 (function () {
 "use strict";
 
-var VERSION = "5.2.2";
+var VERSION = "5.3.0";
 var K = { datos: "patrimonio4.datos", con: "patrimonio4.conexion", cola: "patrimonio4.cola", base: "patrimonio4.base", pref: "patrimonio4.pref" };
 var TABLAS = ["mov", "sal", "cta", "act", "pre", "cie", "par", "fot"];
 var LLAVE = { mov: "id", sal: "id", cta: "cuenta", act: "id", pre: "ticker", cie: "fecha", par: "clave", fot: "fecha" };
@@ -378,7 +378,7 @@ function fintualEn(d) {
 }
 
 function modelo() {
-  if (Mcache) return Mcache;
+  if (Mcache && Mcache.hoy === hoyISO()) return Mcache;
   var tc = tcVigente(), uf = ufVigente(), hoy = hoyISO(), I = indices();
   var diasP = par("dias_precio_viejo", 5), diasS = par("dias_saldo_viejo", 40), ret = par("retencion_eeuu", 0.15);
   var pos = S.act.map(function (a) {
@@ -629,6 +629,9 @@ function pendientes(M) {
     else if (ot.length > 1) { var f1 = ""; ot.forEach(function (c) { if (c.saldo && (!f1 || c.saldo.fecha < f1)) f1 = c.saldo.fecha; });
       P.push({ grupo: G.k, k: "saldo", t: ot.length + " saldos por actualizar", d: ot.map(function (c) { return c.cuenta + (c.sinSaldo ? " (sin saldo)" : ""); }).join(", ") + "." + (f1 ? " El más antiguo es del " + fechaCorta(f1) + "." : ""), b: ["form", "saldos", "g:" + G.k, "Actualizar"] }); }
   });
+  if (+hoy.slice(8) >= 6) ["fintual", "zesty"].forEach(function (g) {
+    var A = aportesMes(g, hoy); if (A && !A.hechos) P.push({ grupo: g, k: "aporte", t: "¿Ya hiciste " + (g === "zesty" ? "el depósito" : "los aportes") + " de " + MESES[+A.mes.slice(5) - 1] + "?", d: "No hay ninguno anotado. Lo habitual son " + pesos(A.falta) + ".", b: ["form", g === "zesty" ? "flujo" : "aporte", g === "zesty" ? "Zesty" : "", "Anotar"] });
+  });
   var mesAnt = sumarMeses(mesDe(hoy), -1);
   if (S.cie.length && !S.cie.some(function (c) { return mesDe(c.fecha) === mesAnt; }))
     P.push({ grupo: null, k: "cierre", t: "Falta cerrar " + MESES[+mesAnt.slice(5) - 1] + " " + mesAnt.slice(0, 4), d: "El cierre guarda la foto de fin de mes y permite medir la rentabilidad mensual. Actualiza los saldos antes.", b: ["form", "cierre", "", "Cerrar mes"] });
@@ -786,12 +789,35 @@ function formConexion() {
     '<div class="field"><label for="c-clave">Clave</label><input class="input" id="c-clave" autocomplete="off" placeholder="patrimonio-…"></div><button type="button" class="btn block" data-act="conectar">Conectar</button></div>';
 }
 
+/* ---------- aportes del mes: cuáles ya hiciste y cuáles faltan, según lo habitual de los tres meses anteriores */
+function aportesMes(g, hoy) {
+  var m = mesDe(hoy), prev = [1, 2, 3].map(function (k) { return sumarMeses(m, -k); }), c = {};
+  if (g !== "fintual" && g !== "zesty") return null;
+  S.mov.forEach(function (x) {
+    if (grupoDe(x.plataforma) !== g || (g === "fintual" ? x.tipo !== "Aporte" : x.tipo !== "Depósito")) return;
+    var mm = mesDe(x.fecha); if (mm !== m && prev.indexOf(mm) < 0) return;
+    var o = c[x.cuenta] = c[x.cuenta] || { cuenta: x.cuenta, meses: {}, fecha: "" }; o.meses[mm] = (o.meses[mm] || 0) + n(x.monto); if (mm === m && x.fecha > o.fecha) o.fecha = x.fecha;
+  });
+  var L = Object.keys(c).map(function (k) { var o = c[k], con = prev.filter(function (p) { return o.meses[p] > 0; }); o.hecho = o.meses[m] || 0; o.n = con.length; o.usual = con.length ? o.meses[con[0]] : 0; return o; })
+    .filter(function (o) { return o.hecho > 0 || o.n >= 2; }).sort(function (a, b) { return (a.hecho > 0) - (b.hecho > 0) || (b.hecho || b.usual) - (a.hecho || a.usual); });
+  if (!L.length) return null;
+  return { mes: m, lista: L, hechos: L.filter(function (o) { return o.hecho > 0; }).length, total: sum(L, function (o) { return o.hecho; }), falta: sum(L, function (o) { return o.hecho > 0 ? 0 : o.usual; }) };
+}
+function cardAportes(g, hoy) {
+  var A = aportesMes(g, hoy); if (!A) return ""; var todo = A.hechos === A.lista.length;
+  var h = '<section class="card tight"><div class="card-h"><h2>' + (g === "zesty" ? "Depósitos" : "Aportes") + " de " + MESES[+A.mes.slice(5) - 1] + '</h2><span class="pill ' + (todo ? "ok" : "warn") + '">' + (todo ? "al día" : A.hechos + " de " + A.lista.length + " hechos") + "</span></div>";
+  h += '<p class="sub" style="margin:0 0 4px">' + (A.total ? "Llevas " + pesos(A.total) + "." : "Todavía no registras ninguno.") + (A.falta ? " Lo habitual serían " + pesos(A.falta) + " más." : "") + "</p>";
+  h += A.lista.map(function (o) { return '<div class="row"><span class="ap-i ' + (o.hecho ? "si" : "no") + '" aria-hidden="true">' + (o.hecho ? "✓" : "") + '</span><div class="grow"><div class="t">' + esc(o.cuenta) + '</div><div class="d">' + (o.hecho ? "Hecho el " + fechaCorta(o.fecha) : "Falta · lo habitual es " + pesos(o.usual)) + '</div></div><div class="amt num">' + (o.hecho ? pesos(o.hecho) : '<span class="pill warn">pendiente</span>') + "</div></div>"; }).join("");
+  if (!todo) h += '<button type="button" class="btn sec block" style="margin:10px 0" data-act="form" data-v="' + (g === "zesty" ? "flujo" : "aporte") + '"' + (g === "zesty" ? ' data-x="Zesty"' : "") + ">" + (g === "zesty" ? "Anotar depósito" : "Anotar los que ya hiciste") + "</button>";
+  return h + "</section>";
+}
 /* ---------- vista de cada plataforma (como Hogar, Danko, Finde y Otros en «Hogar») */
 function vistaGrupo(g) {
   var M = modelo(), G = M.grupos[g], hoy = M.hoy;
   var h = topBar(GN[g].n, cap(DIAS[aFecha(hoy).getDay()]) + " " + aFecha(hoy).getDate() + " de " + MESES[aFecha(hoy).getMonth()]) + '<div class="stack">' + banners();
   h += heroGrupo(g, M);
   h += cardPend(M.pend.filter(function (x) { return x.grupo === g; }));
+  h += cardAportes(g, hoy);
   var al = M.alertas.filter(function (a) { return a.grupo === g; });
   if (g === "fintual") h += cuerpoFintual(M);
   else if (g === "otros") h += cuerpoOtros(M);
@@ -907,6 +933,13 @@ function vistaEstadisticas() {
   h += ui.estTab === "resumen" ? estResumen() : ui.estTab === "anio" ? estAnio() : estHistorial();
   return h + "</div>";
 }
+/* La app Gastos deja en este celular solo los totales por mes; aquí se comparan con el gasto objetivo */
+function gastoReal(lf) {
+  var r = null; try { r = JSON.parse(lsGet("gastos.resumen") || "null"); } catch (e) {} if (!r || !r.meses) return "";
+  var m0 = mesDe(hoyISO()), v = [1, 2, 3].map(function (k) { return r.meses[sumarMeses(m0, -k)]; }).filter(function (x) { return x && x.gasto > 0; }); if (!v.length) return "";
+  var g = sum(v, function (x) { return x.gasto; }) / v.length, vi = sum(v, function (x) { return x.viajes || 0; }) / v.length, d = lf.gasto ? g / lf.gasto - 1 : null;
+  return '<h3 style="margin:14px 0 4px;font-size:14px">Tu gasto real, según Gastos y Hogar</h3>' + kv("Promedio de " + (v.length === 1 ? "el último mes" : "los últimos " + v.length + " meses"), pesos(g) + " al mes") + (vi > 0 ? kv("De eso, viajes y eventos", pesos(vi)) : "") + kv("Gasto objetivo del plan", pesos(lf.gasto)) + (d != null && Math.abs(d) > .05 ? '<p class="note" style="margin-top:6px">Hoy gastas ' + pct(Math.abs(d), 0) + (d > 0 ? " más" : " menos") + " que el gasto objetivo del plan.</p>" : "");
+}
 function estResumen() {
   var M = modelo(), anio = M.hoy.slice(0, 4), hy = historia("anio", "todo"), ry = hy.filter(function (r) { return r.p.k === anio; })[0];
   var hm2 = historia("mes", "todo"), ult = null; S.cie.forEach(function (c) { if (!ult || c.fecha > ult.fecha) ult = c; });
@@ -932,7 +965,7 @@ function estResumen() {
     kv("Perímetro invertido" + (lf.incluyeJub ? " (con APV)" : ""), pesos(lf.perim)) + kv("Capital objetivo", pesos(lf.objetivo)) + kv("Con " + pesosSin(lf.pmt) + " al mes y " + pct(lf.r, 0) + " real", "llegas " + llega) +
     kv("Para llegar a los " + lf.edadObj + " años", pesos(lf.aporteReq) + " al mes", "tot") +
     (lf.objP ? '<h3 style="margin:14px 0 4px;font-size:14px">Meta intermedia: cubrir ' + pct(lf.mp, 0) + " del gasto</h3>" + '<div class="tk" aria-hidden="true"><i style="width:' + Math.min(100, lf.avanceP * 100).toFixed(2) + '%"></i></div>' +
-      kv("Capital de la meta intermedia", pesos(lf.objP)) + kv("Avance", pct(lf.avanceP)) + kv("Con tu aporte actual", lf.aniosP == null ? "—" : lf.aniosP === 0 ? "ya llegaste" : "llegas a los " + Math.round(lf.edadLlegaP) + " años") : "") + '<p class="note">La renta pasiva de hoy cubre ' + pct(lf.gasto ? (M.div.estimado / 12 + lf.rentaDepto) / lf.gasto : 0) + " del gasto objetivo, contando el arriendo neto del departamento.</p></section>";
+      kv("Capital de la meta intermedia", pesos(lf.objP)) + kv("Avance", pct(lf.avanceP)) + kv("Con tu aporte actual", lf.aniosP == null ? "—" : lf.aniosP === 0 ? "ya llegaste" : "llegas a los " + Math.round(lf.edadLlegaP) + " años") : "") + gastoReal(lf) + '<p class="note">La renta pasiva de hoy cubre ' + pct(lf.gasto ? (M.div.estimado / 12 + lf.rentaDepto) / lf.gasto : 0) + " del gasto objetivo, contando el arriendo neto del departamento.</p></section>";
   /* alertas */
   if (M.alertas.length) {
     var al = M.alertas.slice(0, ui.verAlertas ? 99 : 4).map(alertaHtml).join("");
@@ -1156,13 +1189,18 @@ function tablaAnual(g) {
   return h + '</tbody></table></div><p class="note">* Año en curso.</p></section>';
 }
 
+/* ---------- Apariencia (se guarda en este celular; la aplica tema.js antes de pintar) */
+function cardApariencia() {
+  var a = window.PatTema.leer(), seg = function (k, ops) { return '<div class="seg sm">' + ops.map(function (o) { return '<button type="button" data-act="ap" data-k="' + k + '" data-v="' + o[0] + '" aria-pressed="' + (a[k] === o[0]) + '">' + o[1] + "</button>"; }).join("") + "</div>"; };
+  return '<section class="card"><div class="card-h"><h2>Apariencia</h2></div><div class="stack"><div class="field"><label>Tema</label>' + seg("tema", [["auto", "Automático"], ["claro", "Claro"], ["oscuro", "Oscuro"]]) + '</div><div class="field"><label>Tamaño de letra</label>' + seg("letra", [["s", "Chica"], ["m", "Normal"], ["l", "Grande"], ["xl", "Muy grande"]]) + '</div><div class="field"><label>Tipografía</label>' + seg("fuente", [["atkinson", "Legible"], ["onest", "Onest"], ["sistema", "Del celular"]]) + '</div></div><p class="note">Automático sigue el modo claro u oscuro del celular.</p></section>';
+}
 /* ---------- Ajustes */
 function vistaAjustes() {
   var M = modelo(), h = topBar("Ajustes", "Planilla, precios y supuestos") + '<div class="stack">';
   var est = conn ? kv("Estado", esc(textoSync())) + kv("Última sincronización", ultimaSync ? fechaCorta(isoDe(new Date(ultimaSync))) + " · " + hm(ultimaSync) : "—") + (errSync ? '<p class="note" style="color:var(--crit)">' + esc(errSync) + "</p>" : "") +
     '<div class="btns" style="margin-top:12px"><button type="button" class="btn" data-act="sync">Sincronizar ahora</button><button type="button" class="btn sec" data-act="precios">Actualizar precios</button></div><button type="button" class="btn quiet block" style="margin-top:10px;color:var(--crit)" data-act="desconectar">Desconectar este celular</button>'
     : '<p class="sub">Este celular no está conectado a la planilla.</p>' + formConexion();
-  h += '<section class="card" id="ajustes-con" data-info="conexion"><div class="card-h"><h2>Planilla de Google</h2></div>' + est + "</section>";
+  h += cardApariencia() + '<section class="card" id="ajustes-con" data-info="conexion"><div class="card-h"><h2>Planilla de Google</h2></div>' + est + "</section>";
   var precios = S.pre.slice().sort(function (a, b) { return a.ticker < b.ticker ? -1 : 1; }).map(function (p) {
     var viejo = precioEsViejo(p, M.hoy);
     return '<button type="button" class="rec" data-act="precio" data-v="' + esc(p.ticker) + '"><span class="grow"><span class="t">' + esc(p.ticker) + '</span><span class="d">' + esc((p.fuente || "sin fuente") + " · " + fechaCorta(p.fecha)) + (viejo ? ' · <b style="color:var(--crit)">desactualizado</b>' : "") + '</span></span><b class="num">' + (p.moneda === "USD" ? usdSin(p.precio) : "$" + num(p.precio, 2)) + "</b></button>";
@@ -1815,6 +1853,7 @@ document.addEventListener("click", function (e) {
     case "ojo": pref.ocultar = !pref.ocultar; guardarLocal(); invalidar(); render(); break;
     case "est-tab": ui.estTab = v; render(); window.scrollTo(0, 0); break;
     case "wy": ui.wy = v; render(); break;
+    case "ap": window.PatTema.poner(el.getAttribute("data-k"), v); var sy = window.scrollY; render(); window.scrollTo(0, sy); break;
     case "hg": ui.hg = v; render(); break;
     case "gran": ui.gran = v; render(); break;
     case "rango": ui.rango = v; render(); break;
