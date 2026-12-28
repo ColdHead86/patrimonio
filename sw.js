@@ -1,5 +1,5 @@
 /* Patrimonio: funciona sin señal con la última versión descargada. Cambia VERSION al publicar cambios. */
-var VERSION = "patrimonio-5.3.0";
+var VERSION = "patrimonio-5.4.0";
 var ARCHIVOS = ["./", "./index.html", "./app.js", "./tema.js", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./maskable-512.png", "./apple-touch-icon.png", "./icon.svg"];
 var FUENTES = ["./fonts/atkinson-hyperlegible-latin-400-normal.woff2", "./fonts/atkinson-hyperlegible-latin-700-normal.woff2", "./fonts/archivo-latin-wdth-normal.woff2", "./fonts/onest-latin-wght-normal.woff2"];
 self.addEventListener("install", function (e) {

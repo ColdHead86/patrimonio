@@ -3,7 +3,9 @@
 (function () {
 "use strict";
 
-var VERSION = "5.3.0";
+var VERSION = "5.4.0";
+/* Página de Claude (privada) que lee Zesty en modo consulta y arma el bloque para importar. */
+var PUENTE_ZESTY = "https://claude.ai/artifact/XyEVjdLN8kDC5aguke2WSX";
 var K = { datos: "patrimonio4.datos", con: "patrimonio4.conexion", cola: "patrimonio4.cola", base: "patrimonio4.base", pref: "patrimonio4.pref" };
 var TABLAS = ["mov", "sal", "cta", "act", "pre", "cie", "par", "fot"];
 var LLAVE = { mov: "id", sal: "id", cta: "cuenta", act: "id", pre: "ticker", cie: "fecha", par: "clave", fot: "fecha" };
@@ -46,6 +48,7 @@ function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function
 function n(v) { var x = typeof v === "number" ? v : Number(v); return isFinite(x) ? x : 0; }
 function vacio(v) { return v === "" || v == null; }
 function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+var memFalla = false;
 function lsSet(k, v) { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } }
 function lsDel(k) { try { localStorage.removeItem(k); } catch (e) {} }
 function uid(p) { return (p || "a") + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36); }
@@ -161,9 +164,10 @@ function cargar() {
 function guardarLocal() {
   S.ultimaSync = ultimaSync;
   var ok = lsSet(K.datos, JSON.stringify(S));
-  lsSet(K.cola, JSON.stringify(cola));
-  lsSet(K.base, JSON.stringify(base));
+  ok = lsSet(K.cola, JSON.stringify(cola)) && ok;
+  ok = lsSet(K.base, JSON.stringify(base)) && ok;
   lsSet(K.pref, JSON.stringify(pref));
+  memFalla = !ok;
   if (!ok) mostrarAviso("El celular no tiene espacio para guardar la copia local.");
 }
 function diferencias() {
@@ -275,6 +279,38 @@ function pintarSync() {
   if (el) { el.textContent = textoSync(); el.className = "sync " + (!conn ? "" : errSync ? "err" : cola.length || sincronizando ? "busy" : "ok"); }
 }
 
+/* Plan de ahorro: vive en la hoja Parametros, se edita en Estadísticas › Plan. */
+var PLAN_DEF = [
+  ["plan_desde", "2027-01-01", "Mes desde el que rige el plan de ahorro."],
+  ["plan_apv", 230000, "Plan mensual: APV-A en Fintual."],
+  ["plan_renuncia", 250000, "Plan mensual: objetivo Renuncia Feliz."],
+  ["plan_provisiones", 200000, "Plan mensual: objetivo Provisiones."],
+  ["plan_metas", 20000, "Plan mensual: total para las metas compartidas (Vacaciones, Hogar y Danko)."],
+  ["plan_fge", 300000, "Plan mensual: CFIETFGE en Zesty."],
+  ["plan_chile", 200000, "Plan mensual, solo cuando alcance: acciones chilenas en Zesty."],
+  ["plan_renuncia_meta", 8000000, "Meta del objetivo Renuncia Feliz."],
+  ["plan_provisiones_meta", 1000000, "Mínimo que quieres tener en Provisiones a fin de año, con el impuesto de abril pagado."],
+  ["plan_apv_tope", 2929560, "Aporte anual al APV-A que alcanza el bono máximo del Estado: 15% con tope de 6 UTM, es decir, 40 UTM. Con la UTM de enero de 2027 ($73.239)."],
+  ["plan_ingreso", 3858000, "Ingreso líquido mensual esperado: honorarios con 16% de retención (unos $3.445.000) más el arriendo del departamento ($413.000)."],
+  ["plan_casa", 790000, "Tu aporte mensual a la casa más tu mitad de Carmen. Si la app Gastos está en este celular, se usa el dato real."],
+  ["plan_hipoteca_uf", 10.5, "Dividendo hipotecario mensual del departamento, en UF."],
+  ["plan_personal", 1444000, "Presupuesto mensual de gasto personal, con viajes. Si la app Gastos está en este celular, se usa el suyo."]
+];
+/* Dividendo anual por acción de Zesty: lo cobrado en los últimos 12 meses, dividido por las acciones que tenías en cada pago. */
+function actualizarDivs() {
+  var hoy = hoyISO(), desde = sumarDias(hoy, -365), t = {}, cambio = false; IDX = null;
+  S.mov.forEach(function (m) {
+    if (m.plataforma !== "Zesty" || m.tipo !== "Dividendo" || m.fecha <= desde || m.fecha > hoy) return;
+    var q = cantidadEn("Zesty", m.activo, sumarDias(m.fecha, -1)).q; if (q > 0) t[m.activo] = (t[m.activo] || 0) + n(m.monto) / q;
+  });
+  S.pre.forEach(function (p, i) {
+    if (!(p.ticker in t)) return;
+    var b = String(p.base_div || ""); if (b && !/^(Cobrado|Por completar)/i.test(b)) return;
+    var v = Math.round(t[p.ticker] * 10000) / 10000; if (Math.abs(v - n(p.div_anual)) < 0.005 * Math.max(v, 0.01)) return;
+    S.pre[i] = Object.assign({}, p, { div_anual: v, base_div: "Cobrado en los últimos 12 meses (lo calcula la app)" }); cambio = true;
+  });
+  return cambio;
+}
 /* Migración desde la v4: el departamento pasa de supuestos a cuentas, y se agregan Reity y Buda. */
 function migrar() {
   if (!S.cta.length) return false;
@@ -292,6 +328,8 @@ function migrar() {
   var parNuevo = function (k, v, nota) { if (!S.par.some(function (x) { return x.clave === k; })) { S.par.push({ clave: k, valor: v, nota: nota, actualizado: "" }); cambio = true; } };
   parNuevo("meta_parcial", 0.4, "Meta intermedia: parte del gasto objetivo que quieres cubrir primero con rentas y retiros (por ejemplo, 40%).");
   parNuevo("dias_caja_vieja", 60, "Días después de los cuales la caja de una corredora se marca para confirmar.");
+  PLAN_DEF.forEach(function (p) { parNuevo(p[0], p[1], p[2]); });
+  if (actualizarDivs()) cambio = true;
   if (!existe(function (c) { return c.plataforma === "Buda"; })) nueva({ cuenta: "Buda (cripto)", plataforma: "Buda", tipo: "manual", instrumento: "Criptomonedas", bloque: "Otros activos", clase: "Cripto", regimen: "", nota: "Valor en pesos que muestra Buda." });
   return cambio;
 }
@@ -622,14 +660,18 @@ function pendientes(M) {
   GRUPOS.forEach(function (G) {
     var cs = M.ctas.filter(function (c) { return c.g === G.k && c.viejo; });
     cs.filter(function (c) { return c.tipo === "caja"; }).forEach(function (c) {
-      P.push({ grupo: G.k, k: "caja", t: "Confirma la caja de " + c.plataforma, d: "La app la calcula con tus movimientos, pero el último saldo que anotaste es " + (c.saldo ? "del " + fechaCorta(c.saldo.fecha) : "ninguno") + ". Copia el saldo que muestra " + c.plataforma + " hoy.", b: ["form", "saldos", c.cuenta, "Anotar"] });
+      P.push({ grupo: G.k, k: "caja", t: "Confirma la caja de " + c.plataforma, d: "La app la calcula con tus movimientos, pero el último saldo que anotaste es " + (c.saldo ? "del " + fechaCorta(c.saldo.fecha) : "ninguno") + ". Copia el saldo que muestra " + c.plataforma + " hoy.", b: c.plataforma === "Zesty" ? ["form", "sinc", "", "Traer"] : ["form", "saldos", c.cuenta, "Anotar"] });
     });
     var ot = cs.filter(function (c) { return c.tipo !== "caja"; });
     if (ot.length === 1) { var c = ot[0]; P.push({ grupo: G.k, k: "saldo", t: (c.sinSaldo ? "Falta el saldo de " : "Saldo antiguo de ") + c.cuenta, d: c.saldo ? "Último saldo del " + fechaCorta(c.saldo.fecha) + "." : "Anota cuánto vale hoy.", b: ["form", "saldos", "g:" + G.k, "Anotar"] }); }
     else if (ot.length > 1) { var f1 = ""; ot.forEach(function (c) { if (c.saldo && (!f1 || c.saldo.fecha < f1)) f1 = c.saldo.fecha; });
       P.push({ grupo: G.k, k: "saldo", t: ot.length + " saldos por actualizar", d: ot.map(function (c) { return c.cuenta + (c.sinSaldo ? " (sin saldo)" : ""); }).join(", ") + "." + (f1 ? " El más antiguo es del " + fechaCorta(f1) + "." : ""), b: ["form", "saldos", "g:" + G.k, "Actualizar"] }); }
   });
-  if (+hoy.slice(8) >= 6) ["fintual", "zesty"].forEach(function (g) {
+  if (+hoy.slice(8) >= 6 && mesDe(hoy) >= planDesde()) { var PM = planMes(mesDe(hoy)); ["fintual", "zesty"].forEach(function (g) {
+    var F = PM.faltan.filter(function (l) { return l.g === g; }); if (!F.length) return;
+    P.push({ grupo: g, k: "aporte", t: F.length === 1 ? "Falta " + F[0].n + " en el plan de " + MESES[+PM.mes.slice(5) - 1] : "Faltan " + F.length + " aportes del plan de " + MESES[+PM.mes.slice(5) - 1], d: F.map(function (l) { return l.n + " " + (pref.ocultar ? "" : pesosSin(l.meta - l.hecho)); }).join(", ") + ".", b: ["form", g === "zesty" ? "sinc" : "aporte", "", g === "zesty" ? "Traer" : "Anotar"] });
+  }); }
+  else if (+hoy.slice(8) >= 6) ["fintual", "zesty"].forEach(function (g) {
     var A = aportesMes(g, hoy); if (A && !A.hechos) P.push({ grupo: g, k: "aporte", t: "¿Ya hiciste " + (g === "zesty" ? "el depósito" : "los aportes") + " de " + MESES[+A.mes.slice(5) - 1] + "?", d: "No hay ninguno anotado. Lo habitual son " + pesos(A.falta) + ".", b: ["form", g === "zesty" ? "flujo" : "aporte", g === "zesty" ? "Zesty" : "", "Anotar"] });
   });
   var mesAnt = sumarMeses(mesDe(hoy), -1);
@@ -729,13 +771,14 @@ function asignacion(M) {
 
 /* ================================================================ piezas de interfaz */
 function topBar(titulo, sub) {
-  return '<header class="top"><div style="min-width:0"><p class="date">' + esc(sub) + ' · <span id="sync-st" class="sync">' + esc(textoSync()) + "</span></p><h1>" + esc(titulo) + '</h1></div><div class="top-actions">' +
+  return '<header class="top"><div style="min-width:0"><p class="date">' + esc(sub) + ' · <span id="sync-st" class="sync">' + esc(textoSync()) + "</span></p><h1" + (titulo.length > 10 ? ' style="font-size:20px"' : "") + ">" + esc(titulo) + '</h1></div><div class="top-actions">' +
     '<button type="button" class="icon-btn" data-act="ojo" aria-label="' + (pref.ocultar ? "Mostrar montos" : "Ocultar montos") + '">' + icon(pref.ocultar ? "eyeOff" : "eye") + "</button>" +
     '<a class="icon-btn" href="#estadisticas" aria-label="Estadísticas' + (pendGeneral() ? ", falta el cierre del mes" : "") + '" title="Estadísticas"' + (ui.view === "estadisticas" ? ' aria-current="page"' : "") + ">" + icon("chart") + (pendGeneral() ? '<i class="pdot" aria-hidden="true"></i>' : "") + "</a>" +
     '<a class="chip-set" href="#ajustes"' + (ui.view === "ajustes" ? ' aria-current="page"' : "") + ">" + icon("cog") + "<span>Ajustes</span></a></div></header>";
 }
 function pendGeneral() { try { return S && S.cta.length && modelo().pend.some(function (x) { return !x.grupo; }); } catch (e) { return false; } }
 function banners() {
+  if (memFalla) return '<div class="banner warnb">' + icon("info") + "<div><b>Este celular no pudo guardar lo último.</b> Puede estar sin espacio: lo que no alcance a llegar a la planilla se perdería al cerrar. Libera espacio o descarga el respaldo desde Ajustes.</div></div>";
   if (!conn) return '<div class="banner">' + icon("info") + '<div><b>Este celular todavía no está conectado a la planilla.</b> Lo que anotes queda solo aquí. <button type="button" class="btn small quiet" style="margin-top:8px" data-act="ir-con">Conectar</button></div></div>';
   if (errSync) return '<div class="banner warnb">' + icon("info") + "<div>" + esc(errSync) + '</div><button type="button" class="btn small quiet" data-act="sync">Reintentar</button></div>';
   return "";
@@ -804,12 +847,154 @@ function aportesMes(g, hoy) {
   return { mes: m, lista: L, hechos: L.filter(function (o) { return o.hecho > 0; }).length, total: sum(L, function (o) { return o.hecho; }), falta: sum(L, function (o) { return o.hecho > 0 ? 0 : o.usual; }) };
 }
 function cardAportes(g, hoy) {
+  if ((g === "fintual" || g === "zesty") && mesDe(hoy) >= planDesde()) return cardPlanGrupo(g, hoy);
   var A = aportesMes(g, hoy); if (!A) return ""; var todo = A.hechos === A.lista.length;
   var h = '<section class="card tight"><div class="card-h"><h2>' + (g === "zesty" ? "Depósitos" : "Aportes") + " de " + MESES[+A.mes.slice(5) - 1] + '</h2><span class="pill ' + (todo ? "ok" : "warn") + '">' + (todo ? "al día" : A.hechos + " de " + A.lista.length + " hechos") + "</span></div>";
   h += '<p class="sub" style="margin:0 0 4px">' + (A.total ? "Llevas " + pesos(A.total) + "." : "Todavía no registras ninguno.") + (A.falta ? " Lo habitual serían " + pesos(A.falta) + " más." : "") + "</p>";
   h += A.lista.map(function (o) { return '<div class="row"><span class="ap-i ' + (o.hecho ? "si" : "no") + '" aria-hidden="true">' + (o.hecho ? "✓" : "") + '</span><div class="grow"><div class="t">' + esc(o.cuenta) + '</div><div class="d">' + (o.hecho ? "Hecho el " + fechaCorta(o.fecha) : "Falta · lo habitual es " + pesos(o.usual)) + '</div></div><div class="amt num">' + (o.hecho ? pesos(o.hecho) : '<span class="pill warn">pendiente</span>') + "</div></div>"; }).join("");
   if (!todo) h += '<button type="button" class="btn sec block" style="margin:10px 0" data-act="form" data-v="' + (g === "zesty" ? "flujo" : "aporte") + '"' + (g === "zesty" ? ' data-x="Zesty"' : "") + ">" + (g === "zesty" ? "Anotar depósito" : "Anotar los que ya hiciste") + "</button>";
   return h + "</section>";
+}
+/* ---------- plan de ahorro */
+function mesDeA(m) { return MESES[+m.slice(5) - 1] + " de " + m.slice(0, 4); }
+function planDesde() { return mesDe(String(par("plan_desde", "2027-01-01"))); }
+function esBono(m) { return /bonificaci/i.test(m.nota || ""); }
+/* Plata nueva que entró en el mes por plataforma (sin el bono del Estado ni los dividendos). */
+function ahorroMes(m) {
+  var o = { fintual: 0, racional: 0, zesty: 0, otros: 0, retiros: 0, total: 0 };
+  S.mov.forEach(function (x) {
+    if (mesDe(x.fecha) !== m || esBono(x) || bloqueDeCuenta(x.cuenta) === "Inmobiliario") return;
+    var v = clpMov(x);
+    if (x.tipo === "Aporte" || x.tipo === "Depósito" || x.tipo === "Compra USD") { o[grupoDe(x.plataforma)] += v; o.total += v; }
+    else if (x.tipo === "Rescate" || x.tipo === "Retiro" || x.tipo === "Venta USD") o.retiros += v;
+  });
+  return o;
+}
+function lineaDeCuenta(cta) {
+  var c = cuentaDe(cta); if (!c) return "";
+  if (c.regimen === "APV-A") return "apv"; if (c.cuenta === "Renuncia Feliz") return "renuncia"; if (c.cuenta === "Provisiones") return "provisiones";
+  return c.plataforma === "Fintual" && c.bloque === "Metas compartidas" ? "metas" : "";
+}
+function planMes(m) {
+  var L = [
+    { k: "renuncia", n: "Renuncia Feliz", g: "fintual" }, { k: "apv", n: "APV-A", g: "fintual" }, { k: "provisiones", n: "Provisiones", g: "fintual" }, { k: "metas", n: "Metas compartidas", sub: "Vacaciones, Hogar y Danko", g: "fintual" },
+    { k: "fge", n: "CFIETFGE", sub: "Compras en Zesty", g: "zesty" }, { k: "chile", n: "Acciones chilenas", sub: "Solo si alcanza y están en banda", g: "zesty", extra: true }], ix = {};
+  L.forEach(function (l) { l.meta = par("plan_" + l.k, 0); l.hecho = 0; l.fecha = ""; ix[l.k] = l; });
+  S.mov.forEach(function (x) {
+    if (mesDe(x.fecha) !== m || esBono(x)) return; var l = null, v = 0;
+    if (x.plataforma === "Fintual" && x.tipo === "Aporte") { l = ix[lineaDeCuenta(x.cuenta)]; v = n(x.monto); }
+    else if (x.plataforma === "Zesty" && (x.tipo === "Compra" || x.tipo === "Venta")) { var a = activoDe("Zesty", x.activo); l = ix[a && a.bloque === "Carril FIRE" ? "fge" : "chile"]; v = n(x.monto) * (x.tipo === "Venta" ? -1 : 1); }
+    if (!l) return; l.hecho += v; if (x.fecha > l.fecha) l.fecha = x.fecha;
+  });
+  L = L.filter(function (l) { l.hecho = Math.max(0, l.hecho); l.ok = l.meta > 0 && l.hecho >= l.meta * 0.9; return l.meta > 0 || l.hecho > 0; });
+  var A = ahorroMes(m), base = L.filter(function (l) { return !l.extra && l.meta > 0; });
+  var enPlan = sum(L.filter(function (l) { return l.g === "fintual"; }), function (l) { return l.hecho; });
+  return { mes: m, rige: m >= planDesde(), L: L, base: base, A: A, meta: sum(base, function (l) { return l.meta; }), extra: ix.chile ? ix.chile.meta : 0, hechos: base.filter(function (l) { return l.ok; }).length,
+    otros: Math.max(0, A.total - A.zesty - enPlan), faltan: base.filter(function (l) { return !l.ok; }), porInvertir: Math.max(0, A.zesty - sum(L.filter(function (l) { return l.g === "zesty"; }), function (l) { return l.hecho; })) };
+}
+function filaPlan(l) {
+  var parcial = !l.ok && l.hecho > 0, sub = l.hecho > 0 ? (parcial ? "Van " + pesos(l.hecho) + " de " + pesos(l.meta) : "Hecho el " + fechaCorta(l.fecha)) : (l.sub ? l.sub + " · " : "") + (l.extra ? "hasta " : "") + pesos(l.meta);
+  return '<div class="row"><span class="ap-i ' + (l.ok ? "si" : "no") + '" aria-hidden="true">' + (l.ok ? "✓" : "") + '</span><div class="grow"><div class="t">' + esc(l.n) + '</div><div class="d">' + sub + '</div></div><div class="amt num">' + (l.ok ? pesos(l.hecho) : l.extra && !l.hecho ? '<span class="pill ghost">cuando puedas</span>' : '<span class="pill warn">' + (parcial ? "falta " + pesos(l.meta - l.hecho) : "pendiente") + "</span>") + "</div></div>";
+}
+function cardPlanGrupo(g, hoy) {
+  var P = planMes(mesDe(hoy)), L = P.L.filter(function (l) { return l.g === g; }), b = L.filter(function (l) { return !l.extra; }), ok = b.filter(function (l) { return l.ok; }).length, todo = ok === b.length;
+  var h = '<section class="card tight" data-info="plan"><div class="card-h"><h2>Plan de ' + MESES[+P.mes.slice(5) - 1] + '</h2><span class="pill ' + (todo ? "ok" : "warn") + '">' + (todo ? "al día" : ok + " de " + b.length + " hechos") + "</span></div>" + L.map(filaPlan).join("");
+  if (g === "zesty" && P.porInvertir > 5000) h += '<p class="note" style="margin:6px 0">Depositaste ' + pesos(P.A.zesty) + " este mes y quedan " + pesos(P.porInvertir) + " por invertir.</p>";
+  if (g === "fintual" && P.otros > 0) h += '<p class="note" style="margin:6px 0">Además pusiste ' + pesos(P.otros) + " fuera del plan.</p>";
+  if (!todo) h += '<button type="button" class="btn sec block" style="margin:10px 0" data-act="form" data-v="' + (g === "zesty" ? "sinc" : "aporte") + '">' + (g === "zesty" ? "Traer desde Zesty" : "Anotar los aportes") + "</button>";
+  return h + "</section>";
+}
+/* Lo que dejan las apps Gastos y Hogar en este mismo celular: totales por mes y presupuesto. */
+function resumenGastos() { try { var r = JSON.parse(lsGet("gastos.resumen") || "null"); return r && r.meses ? r : null; } catch (e) { return null; } }
+var PG = null;
+function presupuestoGastos() {
+  if (PG && Date.now() - PG.t < 60000) return PG.v;
+  var v = null; try {
+    var d = JSON.parse(lsGet("gastos.datos") || "null");
+    if (d && d.cat) { v = { tot: 0, via: 0 }; d.cat.forEach(function (c) { if (!/^(Fijo|Variable)$/.test(c.naturaleza) || c.estado === "Inactiva") return; v.tot += n(c.presupuesto); if (c.bolsillo === "Viajes") v.via += n(c.presupuesto); }); if (!v.tot) v = null; }
+  } catch (e) {} PG = { t: Date.now(), v: v }; return v;
+}
+function cuentaDelMes(m, M) {
+  var r = resumenGastos(), x = r ? r.meses[m] : null, abierto = m >= mesDe(M.hoy), G = presupuestoGastos(), ingEsp = par("plan_ingreso", 0), casaP = par("plan_casa", 0), pre = G ? G.tot : par("plan_personal", 0);
+  var ingReal = !!(x && x.ing >= ingEsp * 0.8), real = x ? x.gasto - x.casa : 0;
+  var o = { conGastos: !!r, abierto: abierto, ing: ingReal ? x.ing : ingEsp, ingReal: ingReal, casa: x && x.casa > 0 ? (abierto ? Math.max(x.casa, casaP) : x.casa) : casaP, hip: x && x.hip > 0 ? x.hip : Math.round(par("plan_hipoteca_uf", 0) * M.uf), pre: pre, via: G ? G.via : 0, real: real, pers: !x ? pre : abierto ? Math.max(real, pre) : real };
+  o.disp = o.ing - o.casa - o.hip - o.pers; return o;
+}
+/* Cuánto quedó de verdad en los meses ya cerrados, con viajes y después del dividendo. */
+function historiaReal(M) {
+  var r = resumenGastos(); if (!r) return null; var hip = par("plan_hipoteca_uf", 0) * M.uf, v = [], m0 = mesDe(M.hoy), min = par("plan_ingreso", 0) * 0.8;
+  for (var k = 1; k <= 6; k++) { var x = r.meses[sumarMeses(m0, -k)]; if (x && x.ing >= min) v.push(x.ing - x.gasto - (x.hip > 0 ? x.hip : hip)); }
+  return v.length >= 2 ? { n: v.length, prom: sum(v) / v.length } : null;
+}
+function mesesQueQuedan(P0, M) { var m = mesDe(M.hoy), d = planDesde(), y = (m > d ? m : d).slice(0, 4), ini = m < d ? d : m, k = 0; for (var q = ini; q.slice(0, 4) === y; q = sumarMeses(q, 1)) k++; return { anio: y, ini: ini, n: k }; }
+function barra(p) { return '<div class="tk" aria-hidden="true"><i style="width:' + Math.max(0, Math.min(100, p * 100)).toFixed(1) + '%"></i></div>'; }
+function estPlan() {
+  var M = modelo(), m = ui.pm || mesDe(M.hoy), P = planMes(m), C = cuentaDelMes(m, M), nom = MESES[+m.slice(5) - 1], h = "";
+  h += '<div class="monthnav"><button type="button" data-act="pm" data-v="-1" aria-label="Mes anterior">' + icon("left") + "</button><b>" + mesLargo(m) + '</b><button type="button" data-act="pm" data-v="1" aria-label="Mes siguiente">' + icon("right") + "</button></div>";
+  h += '<section class="card tight" data-info="plan"><div class="card-h"><h2>Ahorro de ' + nom + '</h2><span class="pill ' + (P.hechos === P.base.length ? "ok" : P.rige && m <= mesDe(M.hoy) ? "warn" : "ghost") + '">' + P.hechos + " de " + P.base.length + '</span></div><div class="lf-n"><b class="num">' + pesos(P.A.total) + '</b><span class="sub" style="margin:0">de ' + pesos(P.meta) + "</span></div>" + barra(P.meta ? P.A.total / P.meta : 0);
+  if (!P.rige) h += '<p class="note" style="margin:8px 0 4px">El plan parte en ' + mesDeA(planDesde()) + ". Este mes va solo como referencia.</p>";
+  h += P.L.map(filaPlan).join("");
+  if (P.otros > 0) h += kv("Otros aportes, fuera del plan", pesos(P.otros));
+  if (P.porInvertir > 5000) h += kv("Depositado en Zesty, por invertir", pesos(P.porInvertir));
+  if (P.A.retiros > 0) h += kv("Retiraste este mes", pesos(P.A.retiros));
+  h += '<button type="button" class="btn quiet block" style="margin:12px 0" data-act="form" data-v="plan">Editar el plan</button></section>';
+  /* ¿alcanza? */
+  var mar = C.disp - P.meta, dia = +M.hoy.slice(8), msg;
+  if (mar < 0) msg = '<b class="down">Te faltan ' + pesos(-mar) + "</b> para el plan completo. Baja el gasto o posterga parte del ahorro; las acciones chilenas quedan para otro mes.";
+  else if (mar >= P.extra) msg = '<b class="up">Alcanza</b> para el plan y también para ' + pesos(P.extra) + " en acciones chilenas.";
+  else msg = '<b class="up">Alcanza</b> para el plan. Para acciones chilenas quedan hasta ' + pesos(mar) + ", no los " + pesos(P.extra) + " completos.";
+  if (C.abierto && mar >= 0 && (m > mesDe(M.hoy) || dia < 20)) msg += " Decide ese extra después del 20, cuando se vea cómo va tu gasto.";
+  h += '<section class="card" data-info="alcanza"><div class="card-h"><h2>¿Alcanza en ' + nom + "?</h2></div>" +
+    kv("Ingresos" + (C.ingReal ? "" : " esperados"), pesos(C.ing)) + kv("La casa", "−" + pesos(C.casa)) + kv("Dividendo hipotecario", "−" + pesos(C.hip)) +
+    kv(!C.abierto ? "Tu gasto personal" : C.real > C.pre ? "Tu gasto personal, sobre el presupuesto" : "Presupuesto personal" + (C.via ? ", con viajes" : ""), "−" + pesos(C.pers)) +
+    kv(C.abierto ? "Queda para ahorrar" : "Quedó para ahorrar", '<span class="' + signo(C.disp) + '">' + pesos(C.disp) + "</span>", "tot") + '<p class="rs-d" style="margin:10px 0 0">' + msg + "</p>";
+  if (C.conGastos && C.abierto && C.real > 0) h += '<p class="sub" style="margin:12px 0 0">Llevas ' + pesos(C.real) + " de " + pesos(C.pre) + " de gasto personal.</p>" + '<div class="tk' + (C.real > C.pre ? " over" : "") + '" aria-hidden="true"><i style="width:' + Math.min(100, C.real / (C.pre || 1) * 100).toFixed(1) + '%"></i></div>';
+  var HR = historiaReal(M);
+  if (HR) h += '<p class="note" style="margin-top:10px">En los últimos ' + HR.n + " meses cerrados te quedaron " + pesos(HR.prom) + " al mes en promedio" + (HR.prom < P.meta ? ", menos que los " + pesos(P.meta) + " del plan: cumplirlo depende de respetar el presupuesto." : ", suficiente para el plan.") + "</p>";
+  if (!C.conGastos) h += '<p class="note" style="margin-top:10px">Usa los montos de tu plan. Abre la app Gastos en este mismo celular para comparar con tu gasto real.</p>';
+  h += "</section>" + cardMetasPlan(M);
+  /* ahorro por mes */
+  var y = m.slice(0, 4), rows = [], d0 = planDesde(); for (var i = 1; i <= 12; i++) { var q = y + "-" + pad(i), A = ahorroMes(q); rows.push({ k: q, label: mesLargo(q), tick: MESC[i - 1], segs: [{ v: A.fintual, c: "var(--g-fintual)" }, { v: A.zesty, c: "var(--g-zesty)" }, { v: A.racional + A.otros, c: "var(--muted)" }], line: q >= d0 ? P.meta : null, A: A }); }
+  var tot = sum(rows, function (r) { return r.A.total; }), con = rows.filter(function (r) { return r.A.total > 0; }).length;
+  h += '<section class="card" data-info="ahorro"><div class="card-h"><h2>Lo que ahorraste en ' + y + '</h2></div><p class="sub">' + (con ? pesos(tot) + " en total, " + pesos(tot / con) + " por mes con aportes." : "Todavía no hay aportes este año.") + "</p>" +
+    barras({ id: "plan-" + y, rows: rows, label: "Ahorro por mes en " + y, defSel: +m.slice(5) - 1, detail: function (r) { return "<b>" + r.label + ": " + pesos(r.A.total) + "</b><br>Fintual " + pesos(r.A.fintual) + " · Zesty " + pesos(r.A.zesty) + (r.A.racional + r.A.otros ? " · otros " + pesos(r.A.racional + r.A.otros) : "") + (r.line ? "<br>Plan: " + pesos(r.line) : ""); } }) +
+    '<div class="legend"><span><i style="background:var(--g-fintual)"></i>Fintual</span><span><i style="background:var(--g-zesty)"></i>Zesty</span>' + (y >= d0.slice(0, 4) ? '<span><i class="dash"></i>Plan</span>' : "") + "</div></section>";
+  return h;
+}
+function cardMetasPlan(M) {
+  var Q = mesesQueQuedan(null, M), P = planMes(Q.ini), hechoYa = function (k) { return P.L.some(function (l) { return l.k === k && l.ok; }) ? 1 : 0; }, cta = function (f) { return M.ctas.filter(function (c) { return c.vigente && f(c); })[0]; };
+  var fila2 = function (t, a, b, p, d) { return '<div class="metap"><div class="kv2" style="border:0"><span><b>' + t + '</b></span><b class="num">' + a + " <small>de " + b + "</small></b></div>" + barra(p) + '<p class="note" style="margin:4px 0 12px">' + d + "</p></div>"; }, h = "";
+  var rf = cta(function (c) { return c.cuenta === "Renuncia Feliz"; }), mt = par("plan_renuncia_meta", 0), ap = par("plan_renuncia", 0);
+  if (rf && mt) { var falta = mt - rf.valor, k = ap > 0 ? Math.ceil(falta / ap) : 0, fin = sumarMeses(Q.ini, hechoYa("renuncia") + k - 1);
+    h += fila2("Renuncia Feliz", pesos(rf.valor), pesos(mt), rf.valor / mt, falta <= 0 ? "Meta cumplida: desde ahora esos " + pesos(ap) + " pueden ir a CFIETFGE." : "Con " + pesos(ap) + " al mes la completas en " + mesDeA(fin) + ", sin contar rentabilidad."); }
+  var tope = par("plan_apv_tope", 0), apv = par("plan_apv", 0), ya = 0; S.mov.forEach(function (x) { if (x.tipo === "Aporte" && x.fecha.slice(0, 4) === Q.anio && !esBono(x) && lineaDeCuenta(x.cuenta) === "apv") ya += n(x.monto); });
+  if (tope && apv) { var rest = Q.n - hechoYa("apv"), proy = ya + rest * apv, sin = Math.max(0, tope - proy), nec = rest > 0 ? Math.ceil((tope - ya) / rest / 1000) * 1000 : 0;
+    h += fila2("Bono del APV-A en " + Q.anio, pesos(ya), pesos(tope), ya / tope, sin > 1000 ? "Al ritmo del plan cierras en " + pesos(proy) + " y dejas " + pesos(sin * 0.15) + " de bono sin usar. Con " + pesos(nec) + " al mes lo completas." : "Al ritmo del plan completas el aporte que da el bono máximo."); }
+  var pv = cta(function (c) { return c.cuenta === "Provisiones"; }), pm = par("plan_provisiones_meta", 0), pa = par("plan_provisiones", 0);
+  if (pv && pm) { var pf = pv.valor + (Q.n - hechoYa("provisiones")) * pa; h += fila2("Provisiones", pesos(pv.valor), pesos(pm), pv.valor / pm, "Con el plan sumarías " + pesos(pf) + " a diciembre, antes de pagar el impuesto de abril y otros gastos anuales."); }
+  return h ? '<section class="card" data-info="metasplan"><div class="card-h"><h2>Hacia dónde van tus metas</h2></div>' + h + "</section>" : "";
+}
+function formPlan() {
+  var g = function (t, ks) { return '<p class="sec-l" style="margin:8px 0 0">' + t + "</p>" + ks.map(function (k) { return campo("pl-" + k[0], k[1], inNum(par("plan_" + k[0], 0), 2), { im: "decimal" }); }).join(""); };
+  abrirHoja("Plan de ahorro", campo("pl-desde", "Rige desde", String(par("plan_desde", "2027-01-01")).slice(0, 10), { tipo: "date" }) + '<p id="pl-total" style="font-weight:700;font-size:17px;margin:0"></p>' + g("Cada mes, en Fintual", [["renuncia", "Renuncia Feliz"], ["apv", "APV-A"], ["provisiones", "Provisiones"], ["metas", "Metas compartidas, en total"]]) + g("Cada mes, en Zesty", [["fge", "CFIETFGE"], ["chile", "Acciones chilenas, si alcanza"]]) +
+    g("Metas", [["renuncia_meta", "Meta de Renuncia Feliz"], ["apv_tope", "Aporte anual que da el bono máximo del APV-A"], ["provisiones_meta", "Mínimo en Provisiones a fin de año"]]) + g("Tu mes", [["ingreso", "Ingreso líquido esperado"], ["casa", "La casa, con Carmen"], ["hipoteca_uf", "Dividendo hipotecario (UF)"], ["personal", "Presupuesto personal, si no está Gastos"]]) +
+    '<button type="button" class="btn block" data-act="guardar-plan">Guardar plan</button>', { alAbrir: recalcPlan });
+}
+function recalcPlan() { var v = function (k) { return pn(val("pl-" + k), "clp") || 0; }, f = v("renuncia") + v("apv") + v("provisiones") + v("metas"), e = $("pl-total"); if (e) e.textContent = "Plan: " + pesosSin(f + v("fge")) + " al mes (" + pesosSin(f) + " en Fintual), y hasta " + pesosSin(v("chile")) + " más si alcanza."; }
+function guardarPlan() {
+  var mal = null, nv = {};
+  PLAN_DEF.forEach(function (p) { var k = p[0].slice(5), e = $("pl-" + k); if (!e) return; if (k === "desde") { nv[p[0]] = e.value || p[1]; return; } var x = String(e.value).trim() === "" ? 0 : pn(e.value, k === "hipoteca_uf" ? "dec" : "clp"); if (isNaN(x) || x < 0) mal = mal || p[0]; nv[p[0]] = x; });
+  if (mal) return mostrarAviso("Revisa los montos: hay uno que no se entiende.");
+  S.par = S.par.map(function (x) { return x.clave in nv && String(nv[x.clave]) !== String(x.valor) ? Object.assign({}, x, { valor: nv[x.clave], actualizado: "" }) : x; });
+  cerrarHoja(true); guardar("Plan guardado.");
+}
+/* ---------- traer desde Zesty */
+function ultimaSincZesty() { var f = ""; S.sal.forEach(function (s) { if (s.cuenta === "Caja Zesty" && /Importado \(Zesty\)/.test(s.nota || "") && s.fecha > f) f = s.fecha; }); return f; }
+function formSinc() {
+  ui.imp = null; var u = ultimaSincZesty();
+  abrirHoja("Traer desde Zesty", '<p class="sub">' + (u ? "Última vez: " + fechaLarga(u) + ". " : "") + "Trae compras, ventas, dividendos, depósitos y la caja. Solo consulta tu cuenta: no puede comprar ni vender.</p>" +
+    '<a class="btn block" style="text-decoration:none" href="' + PUENTE_ZESTY + '" target="_blank" rel="noopener">1. Leer Zesty y copiar</a><button type="button" class="btn sec block" data-act="importar-pegar">2. Pegar y revisar</button>' +
+    '<p class="note" style="margin:0">El paso 1 abre una página tuya en Claude. Tócale «Leer Zesty», después «Copiar», y vuelve aquí.</p><details class="fmt"><summary>Pegar a mano</summary><textarea class="input" id="zi-txt" rows="5" placeholder="ZESTY|1" autocomplete="off" autocapitalize="off" spellcheck="false" style="font-family:ui-monospace,Menlo,monospace;font-size:13px"></textarea><button type="button" class="btn quiet block" style="margin-top:8px" data-act="importar-ver">Revisar</button></details><div id="zi-res" class="stack" style="margin-top:4px"></div>');
 }
 /* ---------- vista de cada plataforma (como Hogar, Danko, Finde y Otros en «Hogar») */
 function vistaGrupo(g) {
@@ -850,6 +1035,7 @@ function heroGrupo(g, M) {
     h += '<p class="rs-d">Ganancia no realizada <b class="' + signo(gan2) + '">' + oc(conSigno(gan2)) + "</b> (" + pctSigno(cost ? gan2 / cost : 0) + ") sobre el costo.</p></div>";
     h += '<div class="mini3"><div><span>Caja</span><b class="num">' + (caja ? monto(caja.valor, caja.moneda) : "—") + '</b></div><div><span>Dividendos 12 meses</span><b class="num">' + pesos(M.div.cobG[g]) + '</b></div><div><span>Dividendos esperados al año</span><b class="num">' + pesos(M.div.estG[g]) + "</b></div></div>";
     h += '<div class="btns" style="margin-top:12px"><button type="button" class="btn sec small" data-act="form" data-v="operacion" data-x="' + (g === "zesty" ? "Zesty" : "Racional") + '|">Compra o venta</button><button type="button" class="btn sec small" data-act="form" data-v="dividendo" data-x="' + (g === "zesty" ? "Zesty" : "Racional") + '|">Dividendo</button></div>';
+    if (g === "zesty") { var us = ultimaSincZesty(); h += '<button type="button" class="btn block" style="margin-top:10px" data-act="form" data-v="sinc">Traer desde Zesty</button>' + (us ? '<p class="note" style="margin:8px 0 0">Caja confirmada con Zesty el ' + fechaCorta(us) + ".</p>" : ""); }
   }
   return h + "</section>";
 }
@@ -929,8 +1115,8 @@ function movHtml(m) {
 /* ---------- Estadísticas: resumen e historial */
 function vistaEstadisticas() {
   var h = topBar("Estadísticas", "Resumen e historial") + '<div class="stack">' + banners();
-  h += '<div class="tabs2" role="group" aria-label="Vista"><button type="button" aria-pressed="' + (ui.estTab === "resumen") + '" data-act="est-tab" data-v="resumen">Resumen</button><button type="button" aria-pressed="' + (ui.estTab === "historial") + '" data-act="est-tab" data-v="historial">Historial</button><button type="button" aria-pressed="' + (ui.estTab === "anio") + '" data-act="est-tab" data-v="anio">Tu año</button></div>';
-  h += ui.estTab === "resumen" ? estResumen() : ui.estTab === "anio" ? estAnio() : estHistorial();
+  h += '<div class="tabs2 t4" role="group" aria-label="Vista"><button type="button" aria-pressed="' + (ui.estTab === "resumen") + '" data-act="est-tab" data-v="resumen">Resumen</button><button type="button" aria-pressed="' + (ui.estTab === "plan") + '" data-act="est-tab" data-v="plan">Plan</button><button type="button" aria-pressed="' + (ui.estTab === "historial") + '" data-act="est-tab" data-v="historial">Historial</button><button type="button" aria-pressed="' + (ui.estTab === "anio") + '" data-act="est-tab" data-v="anio">Tu año</button></div>';
+  h += ui.estTab === "plan" ? estPlan() : ui.estTab === "resumen" ? estResumen() : ui.estTab === "anio" ? estAnio() : estHistorial();
   return h + "</div>";
 }
 /* La app Gastos deja en este celular solo los totales por mes; aquí se comparan con el gasto objetivo */
@@ -938,8 +1124,9 @@ function gastoReal(lf) {
   var r = null; try { r = JSON.parse(lsGet("gastos.resumen") || "null"); } catch (e) {} if (!r || !r.meses) return "";
   var m0 = mesDe(hoyISO()), v = [1, 2, 3].map(function (k) { return r.meses[sumarMeses(m0, -k)]; }).filter(function (x) { return x && x.gasto > 0; }); if (!v.length) return "";
   var g = sum(v, function (x) { return x.gasto; }) / v.length, vi = sum(v, function (x) { return x.viajes || 0; }) / v.length, d = lf.gasto ? g / lf.gasto - 1 : null;
-  return '<h3 style="margin:14px 0 4px;font-size:14px">Tu gasto real, según Gastos y Hogar</h3>' + kv("Promedio de " + (v.length === 1 ? "el último mes" : "los últimos " + v.length + " meses"), pesos(g) + " al mes") + (vi > 0 ? kv("De eso, viajes y eventos", pesos(vi)) : "") + kv("Gasto objetivo del plan", pesos(lf.gasto)) + (d != null && Math.abs(d) > .05 ? '<p class="note" style="margin-top:6px">Hoy gastas ' + pct(Math.abs(d), 0) + (d > 0 ? " más" : " menos") + " que el gasto objetivo del plan.</p>" : "");
+  return '<h3 style="margin:14px 0 4px;font-size:14px">Tu gasto real, según Gastos y Hogar</h3>' + kv("Promedio de " + (v.length === 1 ? "el último mes" : "los últimos " + v.length + " meses"), pesos(g) + " al mes") + (vi > 0 ? kv("De eso, viajes y eventos", pesos(vi)) : "") + kv("Gasto objetivo del plan", pesos(lf.gasto)) + (d != null && Math.abs(d) > .05 ? '<p class="note" style="margin-top:6px">Hoy gastas ' + pct(Math.abs(d), 0) + (d > 0 ? " más" : " menos") + " que el gasto objetivo del plan.</p>" : "") + presuVsObjetivo(lf);
 }
+function presuVsObjetivo(lf) { var G = presupuestoGastos(); if (!G || !lf.gasto) return ""; var t = G.tot + par("plan_casa", 0); return Math.abs(t / lf.gasto - 1) < 0.02 ? "" : '<p class="note" style="margin-top:6px">Tu presupuesto actual, con la casa, suma ' + pesos(t) + ". Si ese es el nivel de vida que quieres financiar, cambia el gasto objetivo en Ajustes › Supuestos.</p>"; }
 function estResumen() {
   var M = modelo(), anio = M.hoy.slice(0, 4), hy = historia("anio", "todo"), ry = hy.filter(function (r) { return r.p.k === anio; })[0];
   var hm2 = historia("mes", "todo"), ult = null; S.cie.forEach(function (c) { if (!ult || c.fecha > ult.fecha) ult = c; });
@@ -1206,7 +1393,7 @@ function vistaAjustes() {
     return '<button type="button" class="rec" data-act="precio" data-v="' + esc(p.ticker) + '"><span class="grow"><span class="t">' + esc(p.ticker) + '</span><span class="d">' + esc((p.fuente || "sin fuente") + " · " + fechaCorta(p.fecha)) + (viejo ? ' · <b style="color:var(--crit)">desactualizado</b>' : "") + '</span></span><b class="num">' + (p.moneda === "USD" ? usdSin(p.precio) : "$" + num(p.precio, 2)) + "</b></button>";
   }).join("");
   h += '<section class="card" data-info="precios"><div class="card-h"><h2>Precios</h2></div><p class="sub">Se actualizan solos cada día a las 9:00 y a las 19:00. Toca uno para corregirlo a mano.</p>' + precios + "</section>";
-  h += '<section class="card"><div class="card-h"><h2>Supuestos</h2></div>' + S.par.filter(function (p) { return !PAR_OCULTOS[p.clave]; }).map(function (p) { return '<button type="button" class="rec" data-act="par" data-v="' + esc(p.clave) + '"><span class="grow"><span class="t">' + esc(etiquetaPar(p.clave)) + '</span><span class="d">' + esc(p.nota || "") + '</span></span><b class="num">' + esc(valorPar(p)) + "</b></button>"; }).join("") + "</section>";
+  h += '<section class="card"><div class="card-h"><h2>Supuestos</h2></div><button type="button" class="rec" data-act="form" data-v="plan"><span class="grow"><span class="t">Plan de ahorro</span><span class="d">Montos por mes, metas y tu presupuesto. El avance está en Estadísticas › Plan.</span></span>' + icon("right") + "</button>" + S.par.filter(function (p) { return !PAR_OCULTOS[p.clave]; }).map(function (p) { return '<button type="button" class="rec" data-act="par" data-v="' + esc(p.clave) + '"><span class="grow"><span class="t">' + esc(etiquetaPar(p.clave)) + '</span><span class="d">' + esc(p.nota || "") + '</span></span><b class="num">' + esc(valorPar(p)) + "</b></button>"; }).join("") + "</section>";
   GRUPOS.forEach(function (G) {
     var cs = S.cta.filter(function (c) { return grupoDe(c.plataforma) === G.k; }).sort(function (a, b) { return n(a.orden) - n(b.orden); });
     var as = S.act.filter(function (a) { return grupoDe(a.plataforma) === G.k && a.estado !== "Cerrada"; });
@@ -1230,7 +1417,8 @@ var ETQ = { fecha_nacimiento: "Fecha de nacimiento", edad_objetivo: "Edad objeti
 function etiquetaPar(k) { return ETQ[k] || k; }
 function esPct(k) { return /^(tasa_|retorno_|techo_|retencion_|meta_parcial)/.test(k); }
 /* Supuestos de la v4 que ya no se usan: el departamento y su deuda se leen de sus saldos. */
-var PAR_OCULTOS = { depto_valor_uf: 1, depto_deuda_uf: 1 };
+var PAR_OCULTOS = { depto_valor_uf: 1, depto_deuda_uf: 1, aporte_apv: 1 };
+PLAN_DEF.forEach(function (p) { PAR_OCULTOS[p[0]] = 1; });
 function valorPar(p) {
   var v = p.valor, k = p.clave;
   if (esPct(k)) return pct(v);
@@ -1324,7 +1512,7 @@ function menuAnotar() {
   var P = {
     fintual: opcion("importar", "Importar desde Claude", "Pega el bloque de texto que te preparo con los datos de Fintual.") + opcion("aporte", "Aporte a Fintual", "Reparte el depósito del mes entre objetivos y dólares.") + opcion("saldos", "Actualizar saldos de Fintual", "Valor de cada objetivo y de la caja en dólares.", "g:fintual") + opcion("operacion", "Compra o venta en Fintual Acciones", "Acciones de EE. UU. dentro de Fintual.", "Fintual Acciones|") + opcion("dividendo", "Dividendo", "Pago recibido en Fintual Acciones.", "Fintual Acciones|") + opcion("libre", "Rescate o traspaso", "Retiro de un objetivo o cambio entre objetivos.", "Fintual|Rescate"),
     racional: opcion("importar", "Importar desde Claude", "Pega el bloque de texto que te preparo con los datos de Racional.") + opcion("operacion", "Compra o venta", "Acciones y ETF en Racional.", "Racional|") + opcion("dividendo", "Dividendo", "Con la retención de EE. UU.", "Racional|") + opcion("flujo", "Depósito o compra de dólares", "Plata que entra o sale de Racional.", "Racional") + opcion("saldos", "Actualizar caja", "Dólares disponibles en Racional.", "Caja Racional"),
-    zesty: opcion("importar", "Importar desde Claude", "Pega el bloque de texto que te preparo con los datos de Zesty.") + opcion("operacion", "Compra o venta", "Acciones y ETF en Zesty.", "Zesty|") + opcion("dividendo", "Dividendo", "Pago recibido en Zesty.", "Zesty|") + opcion("flujo", "Depósito o retiro", "Pesos que entran o salen de Zesty.", "Zesty") + opcion("saldos", "Actualizar caja", "Pesos disponibles en Zesty.", "Caja Zesty"),
+    zesty: opcion("sinc", "Traer desde Zesty", "Lee tu cuenta y trae lo que falte anotar.") + opcion("operacion", "Compra o venta", "Acciones y ETF en Zesty.", "Zesty|") + opcion("dividendo", "Dividendo", "Pago recibido en Zesty.", "Zesty|") + opcion("flujo", "Depósito o retiro", "Pesos que entran o salen de Zesty.", "Zesty") + opcion("saldos", "Actualizar caja", "Pesos disponibles en Zesty.", "Caja Zesty"),
     otros: opcion("importar", "Importar desde Claude", "Pega el bloque de texto que te preparo con los datos de Otros.") + opcion("saldos", "Actualizar saldos", "APV-B, Reity, Buda y el departamento.", "g:otros") + opcion("libre", "Aporte o rescate", "Plata que entra o sale de una inversión de Otros.", "Otros|Aporte") + '<button type="button" class="rec" data-act="nueva-cta" data-v="otros"><span class="grow"><span class="t">Agregar inversión</span><span class="d">Una cuenta nueva en Otros (por ejemplo, otra cripto o un depósito a plazo).</span></span>' + icon("right") + "</button>"
   };
   if (g) h += '<div><p class="sec-l" style="margin:0 0 4px">' + GN[g].n + "</p>" + P[g] + "</div>";
@@ -1340,7 +1528,7 @@ function fondoDe(cuenta) {
 }
 function formAporte() {
   var objs = objetivosFintual(), M = modelo();
-  var h = '<p class="sub">Anota cuánto fue a cada objetivo. Los vacíos no se guardan.</p>' + campo("a-fecha", "Fecha del depósito", hoyISO(), { tipo: "date" }) + '<button type="button" class="btn quiet block" data-act="copiar-aporte">Copiar el reparto del último depósito</button>';
+  var h = '<p class="sub">Anota cuánto fue a cada objetivo. Los vacíos no se guardan.</p>' + campo("a-fecha", "Fecha del depósito", hoyISO(), { tipo: "date" }) + '<button type="button" class="btn quiet block" data-act="copiar-aporte">Copiar el reparto del último depósito</button><button type="button" class="btn sec block" data-act="usar-plan">Usar mi plan</button>';
   objs.forEach(function (c, i) { h += campo("a-" + i, esc(c.cuenta), "", { im: "numeric", ph: "$0" }); });
   h += '<div class="two">' + campo("a-usd-clp", "Dólares: pesos pagados", "", { im: "numeric", ph: "$0" }) + campo("a-usd-tc", "Tipo de cambio", inNum(M.tc, 2), { im: "decimal" }) + "</div>" + campo("a-usd", "Dólares recibidos (Fintual Acciones)", "", { im: "decimal", ph: "US$0,00" });
   h += '<p class="total" id="a-total" style="font-weight:700;font-size:17px;margin:0">Total: $0</p><button type="button" class="btn block" data-act="guardar-aporte">Guardar aporte</button>';
@@ -1351,6 +1539,11 @@ function recalcAporte() {
   var uc = pn(val("a-usd-clp"), "clp"), tc = pn(val("a-usd-tc"), "dec");
   if (uc > 0) { t += uc; var u = $("a-usd"); if (u && !u.dataset.tocado && tc > 0) u.value = inNum(Math.round(uc / tc * 100) / 100, 2); }
   var el = $("a-total"); if (el) el.textContent = "Total: " + pesosSin(t);
+}
+function usarPlan() {
+  var P = planMes(mesDe(val("a-fecha") || hoyISO())), F = {}; P.L.forEach(function (l) { F[l.k] = Math.max(0, l.meta - l.hecho); });
+  objetivosFintual().forEach(function (c, i) { var e = $("a-" + i), k = lineaDeCuenta(c.cuenta); if (e) e.value = k && k !== "metas" && F[k] ? inNum(F[k], 0) : ""; });
+  recalcAporte(); mostrarAviso(F.metas ? "Falta que repartas " + pesosSin(F.metas) + " entre Vacaciones, Hogar y Danko." : "Listo: quedó lo que falta del plan.");
 }
 function copiarAporte() {
   var ap = S.mov.filter(function (m) { return m.plataforma === "Fintual" && m.tipo === "Aporte"; }).sort(ordenMov);
@@ -1428,7 +1621,7 @@ function formImportar() {
   var h = '<p class="sub">Pega el bloque que te prepara Claude (empieza con ZESTY|1, RACIONAL|1, FINTUAL|1 u OTROS|1). Primero ves qué hay de nuevo; nada se guarda hasta que confirmes y lo ya anotado no se toca.</p>' +
     '<div class="field"><label for="zi-txt">Texto</label><textarea class="input" id="zi-txt" rows="8" placeholder="ZESTY|1" autocomplete="off" autocapitalize="off" spellcheck="false" style="font-family:ui-monospace,Menlo,monospace;font-size:13px"></textarea></div>' +
     '<div class="btns"><button type="button" class="btn" data-act="importar-ver">Revisar</button><button type="button" class="btn quiet" data-act="importar-pegar">Pegar</button></div><div id="zi-res" class="stack" style="margin-top:12px"></div>' +
-    '<details class="fmt"><summary>Formato</summary><pre>ZESTY|1 (pesos)\nD|fecha|monto  depósito · R retiro\nV|fecha|ticker|monto  dividendo\nO|C|fecha|ticker|cantidad|precio|comisión|IVA\nS|fecha|caja\n\nRACIONAL|1 (dólares)\nD|fecha|US$|pesos  compra de dólares · R venta\nV|fecha|ticker|neto US$|retención US$\nO|C|fecha|ticker|cantidad|precio US$|comisión\nS|fecha|caja US$\n\nFINTUAL|1\nA|fecha|objetivo|monto  aporte · R rescate\nS|fecha|objetivo|saldo\nU|fecha|US$|pesos  dólares a Fintual Acciones\nV y O como en Racional\n\nOTROS|1\nS|fecha|cuenta|saldo (en su moneda)\nA|fecha|cuenta|monto · R rescate</pre></details>';
+    '<details class="fmt"><summary>Formato</summary><pre>ZESTY|1 (pesos)\nD|fecha|monto  depósito · R retiro\nV|fecha|ticker|monto  dividendo\nO|C|fecha|ticker|cantidad|precio|comisión|IVA\nS|fecha|caja\nQ|ticker|cantidad  comprobación\nAl final de cada línea puede ir |#identificador\n\nRACIONAL|1 (dólares)\nD|fecha|US$|pesos  compra de dólares · R venta\nV|fecha|ticker|neto US$|retención US$\nO|C|fecha|ticker|cantidad|precio US$|comisión\nS|fecha|caja US$\n\nFINTUAL|1\nA|fecha|objetivo|monto  aporte · R rescate\nS|fecha|objetivo|saldo\nU|fecha|US$|pesos  dólares a Fintual Acciones\nV y O como en Racional\n\nOTROS|1\nS|fecha|cuenta|saldo (en su moneda)\nA|fecha|cuenta|monto · R rescate</pre></details>';
   abrirHoja("Importar desde Claude", h);
 }
 function numZ(t) { var v = parseFloat(String(t == null ? "" : t).replace(/\s/g, "").replace(",", ".")); return isFinite(v) ? v : NaN; }
@@ -1439,8 +1632,18 @@ function leerImport(txt) {
   if (!C) { r.errores.push("La primera línea debe ser ZESTY|1, RACIONAL|1, FINTUAL|1 u OTROS|1."); return r; }
   r.fuente = C;
   var F = /^\d{4}-\d{2}-\d{2}$/, nota = "Importado (" + C.n + ")";
+  r.pos = {};
   L.slice(1).forEach(function (l, i) {
-    var p = l.split("|").map(function (x) { return x.trim(); }), k = p[0].toUpperCase(), bad = "Línea " + (i + 2) + " no se entiende: " + l, f = p[1];
+    var p = l.split("|").map(function (x) { return x.trim(); }), idx = null;
+    if (/^#[\w.:-]{6,}$/.test(p[p.length - 1])) idx = "zs-" + p.pop().slice(1);
+    var k = p[0].toUpperCase(), n0 = r.movs.length;
+    if (k === "Q" && C.plat) { var qq = numZ(p[2]); if (!p[1] || !(qq >= 0)) return r.errores.push("Línea " + (i + 2) + " no se entiende: " + l); r.pos[p[1].toUpperCase()] = qq; return; }
+    unaLinea(p, k, l, i);
+    if (idx && r.movs.length > n0) r.movs[r.movs.length - 1].id = idx;
+  });
+  return r;
+  function unaLinea(p, k, l, i) {
+    var bad = "Línea " + (i + 2) + " no se entiende: " + l, f = p[1];
     var usd = C.mon === "USD";
     if (k === "O") {
       f = p[2]; var venta = (p[1] || "").toUpperCase() === "V", tk = (p[3] || "").toUpperCase(), q = numZ(p[4]), pr = numZ(p[5]), c = numZ(p[6] || "0"), iv = numZ(p[7] || "0");
@@ -1480,17 +1683,34 @@ function leerImport(txt) {
       return r.saldos.push({ id: cs.cuenta + "|" + f, fecha: f, cuenta: cs.cuenta, valor: Math.abs(sv) * (cs.tipo === "deuda" || sv >= 0 ? 1 : -1), moneda: cs.moneda || "CLP", nota: nota, actualizado: "" });
     }
     r.errores.push(bad);
-  });
-  return r;
+  }
 }
-function yaAnotado(m) {
-  var orden = m.tipo === "Compra" || m.tipo === "Venta", porCta = !orden && m.tipo !== "Dividendo", tol = m.moneda === "USD" ? 0.02 : 1;
+function yaAnotado(m, usados) {
+  var idZ = /^zs-/.test(m.id), orden = m.tipo === "Compra" || m.tipo === "Venta", porCta = !orden && m.tipo !== "Dividendo", tol = m.moneda === "USD" ? 0.02 : 1;
+  if (idZ && S.mov.some(function (x) { return x.id === m.id; })) return true;
   return S.mov.some(function (x) {
+    if (idZ && /^zs-/.test(x.id)) return false;
+    if (usados && usados[x.id]) return false;
+    var ok = igual(x); if (ok && usados) usados[x.id] = 1; return ok;
+  });
+  function igual(x) {
     if (x.plataforma !== m.plataforma || x.tipo !== m.tipo) return false;
     if (porCta ? x.cuenta !== m.cuenta : String(x.activo || "") !== String(m.activo || "")) return false;
-    if (Math.abs(dias(x.fecha, m.fecha)) > 3) return false;
+    if (Math.abs(dias(x.fecha, m.fecha)) > (m.tipo === "Depósito" || m.tipo === "Retiro" ? 5 : 3)) return false;
     return orden ? Math.abs(n(x.cantidad) - n(m.cantidad)) < 1e-6 : Math.abs(n(x.monto) - n(m.monto)) <= tol;
-  });
+  }
+}
+/* ¿Lo que muestra Zesty calza con la app después de importar? */
+function verificarPos(r, nuevos) {
+  var ks = Object.keys(r.pos || {}); if (!ks.length) return "";
+  var q = {}, dif = []; S.act.forEach(function (a) { if (a.plataforma === r.fuente.plat) q[a.ticker] = cantidadEn(a.plataforma, a.ticker, "9999-12-31").q; });
+  nuevos.forEach(function (m) { if (m.tipo === "Compra" || m.tipo === "Venta") q[m.activo] = (q[m.activo] || 0) + (m.tipo === "Venta" ? -1 : 1) * n(m.cantidad); });
+  Object.keys(q).concat(ks).filter(function (k, i, a) { return a.indexOf(k) === i; }).forEach(function (k) { if (Math.abs((q[k] || 0) - (r.pos[k] || 0)) > 1e-6) dif.push(k + ": " + num(q[k] || 0, 4) + " aquí y " + num(r.pos[k] || 0, 4) + " en " + r.fuente.n); });
+  var h = dif.length ? '<div class="banner warnb">' + icon("info") + "<div><b>Hay posiciones que no calzan.</b> " + esc(dif.join("; ")) + ". Lee Zesty de nuevo con una fecha más antigua o corrige el movimiento.</div></div>" : '<p class="note up" style="margin:0"><b>✓ Tus ' + ks.length + " posiciones calzan con " + esc(r.fuente.n) + ".</b></p>";
+  var s = (r.saldos0 || r.saldos).filter(function (x) { return x.cuenta === CAJA[r.fuente.plat]; })[0], c = cuentaDe(CAJA[r.fuente.plat]);
+  if (s && c) { var calc = (valorCuentaEn(c, "9999-12-31") || 0) + sum(nuevos, function (m) { return (EF_CAJA[m.tipo] || 0) * n(m.monto); }), d = s.valor - calc;
+    h += '<p class="note' + (Math.abs(d) <= 2 ? " up" : "") + '" style="margin:0">' + (Math.abs(d) <= 2 ? "<b>✓ La caja también calza.</b>" : "La caja difiere en " + pesosSin(d) + ": se ajusta al saldo que muestra " + esc(r.fuente.n) + ".") + "</p>"; }
+  return h;
 }
 function lineaImp(m) {
   var quien = ["Compra", "Venta", "Dividendo"].indexOf(m.tipo) >= 0 ? m.activo : m.cuenta;
@@ -1498,10 +1718,11 @@ function lineaImp(m) {
 }
 function verImportacion() {
   var r = leerImport(val("zi-txt")), el = $("zi-res"); if (!el) return;
-  var nuevos = [], ya = 0;
-  r.movs.forEach(function (m) { if (yaAnotado(m)) ya++; else nuevos.push(m); });
+  var nuevos = [], ya = 0, usados = {};
+  r.movs.forEach(function (m) { if (yaAnotado(m, usados)) ya++; else nuevos.push(m); });
+  r.saldos0 = r.saldos; r.saldos = r.saldos.filter(function (x) { return !S.sal.some(function (s) { return s.id === x.id && Math.abs(n(s.valor) - n(x.valor)) < 0.005; }); });
   ui.imp = { movs: nuevos, saldos: r.saldos, fuente: r.fuente };
-  var h = "";
+  var h = r.fuente ? verificarPos(r, nuevos) : "";
   if (r.errores.length) h += '<div class="banner">' + icon("info") + "<div>" + r.errores.map(esc).join("<br>") + (nuevos.length || r.saldos.length ? "<br>Las demás líneas sí se pueden importar." : "") + "</div></div>";
   if (!nuevos.length && !r.saldos.length && !r.errores.length) h += '<p class="note">No hay nada nuevo: ' + (ya === 1 ? "el movimiento ya estaba anotado." : "los " + ya + " movimientos ya estaban anotados.") + "</p>";
   if (nuevos.length) h += '<p class="sec-l" style="margin:0">Nuevos (' + nuevos.length + ")</p>" + nuevos.map(lineaImp).join("");
@@ -1520,6 +1741,7 @@ function aplicarImportacion() {
     }
     S.mov.push(m);
   });
+  actualizarDivs();
   I.saldos.forEach(function (x) { var j = -1; S.sal.forEach(function (s, q) { if (s.id === x.id) j = q; }); if (j >= 0) S.sal[j] = x; else S.sal.push(x); });
   var k = I.movs.length, ks = I.saldos.length; ui.imp = null;
   cerrarHoja(true); guardar("Importado de " + (I.fuente ? I.fuente.n : "texto") + ": " + [k ? k + plural(k, " movimiento", " movimientos") : "", ks ? ks + plural(ks, " saldo", " saldos") : ""].filter(Boolean).join(" y ") + ".");
@@ -1717,6 +1939,10 @@ function guardarPar(k) {
 
 /* ---------- explicaciones (el ícono ⓘ de cada tarjeta, como en «Hogar») */
 var INFO = {
+  plan: ["Plan de ahorro", "Cuánto quieres poner cada mes y cuánto llevas. En Fintual cuentan los aportes a cada objetivo; en Zesty, las compras de CFIETFGE y de acciones chilenas, menos lo que vendas de ellas. Un aporte está hecho desde el 90% del monto, porque las cuotas se compran enteras. El bono del Estado y los dividendos no cuentan como ahorro tuyo. Los montos se cambian en Editar el plan."],
+  alcanza: ["¿Alcanza?", "Ingresos menos la casa, el dividendo hipotecario y tu gasto personal. En el mes en curso usa el presupuesto, o tu gasto real si ya lo superaste; en los meses cerrados, el gasto real. El gasto, la casa y los ingresos vienen de las apps Gastos y Hogar cuando están en este mismo celular; si no, de tu plan."],
+  metasplan: ["Hacia dónde van tus metas", "Proyección simple: tu saldo de hoy más los aportes que quedan del plan, sin rentabilidad. El aporte que da el bono máximo del APV-A es de 40 UTM al año (15% con tope de 6 UTM); actualiza el monto cuando cambie la UTM."],
+  ahorro: ["Lo que ahorraste", "Aportes a Fintual, depósitos en Zesty y compras de dólares de cada mes, sin restar retiros. No incluye el bono del Estado, los dividendos ni los traspasos. La línea punteada es tu plan."],
   "g-fintual": ["Fintual", "Cada objetivo vale su último saldo informado más los aportes y rescates posteriores. La ganancia compara ese valor con lo aportado desde 2021 (certificado de Fintual). Fintual Acciones suma la caja en dólares y las acciones al último precio."],
   "g-racional": ["Racional", "Acciones de EE. UU. al último precio, convertidas al dólar vigente, más la caja en dólares. La ganancia no realizada es valor menos costo, con comisiones. Los dividendos esperados descuentan 15% de retención."],
   "g-zesty": ["Zesty", "Acciones y ETF chilenos al último precio de la Bolsa de Santiago, más la caja en pesos. La caja baja sola con cada compra y sube con cada dividendo o depósito."],
@@ -1842,7 +2068,7 @@ function irA(dest) {
   var p = dest.indexOf(":"), t = dest.slice(0, p), v = dest.slice(p + 1);
   if (t === "pos") detallePos(v); else if (t === "cta") detalleCta(v);
 }
-var FORMS = { importar: formImportar, aporte: formAporte, operacion: formOperacion, dividendo: formDividendo, flujo: formFlujo, saldos: formSaldos, precio: function () { formPrecio(""); }, cierre: formCierre, libre: function (x) { formMov("", x); } };
+var FORMS = { importar: formImportar, aporte: formAporte, operacion: formOperacion, dividendo: formDividendo, flujo: formFlujo, saldos: formSaldos, precio: function () { formPrecio(""); }, cierre: formCierre, sinc: formSinc, plan: formPlan, libre: function (x) { formMov("", x); } };
 document.addEventListener("click", function (e) {
   var el = e.target.closest("[data-act]"); if (!el) return;
   var a = el.getAttribute("data-act"), v = el.getAttribute("data-v"), x = el.getAttribute("data-x");
@@ -1853,6 +2079,9 @@ document.addEventListener("click", function (e) {
     case "ojo": pref.ocultar = !pref.ocultar; guardarLocal(); invalidar(); render(); break;
     case "est-tab": ui.estTab = v; render(); window.scrollTo(0, 0); break;
     case "wy": ui.wy = v; render(); break;
+    case "pm": ui.pm = sumarMeses(ui.pm || mesDe(hoyISO()), +v); render(); break;
+    case "guardar-plan": guardarPlan(); break;
+    case "usar-plan": usarPlan(); break;
     case "ap": window.PatTema.poner(el.getAttribute("data-k"), v); var sy = window.scrollY; render(); window.scrollTo(0, sy); break;
     case "hg": ui.hg = v; render(); break;
     case "gran": ui.gran = v; render(); break;
@@ -1910,6 +2139,7 @@ document.addEventListener("input", function (e) {
   var id = e.target.id || "";
   if (/^a-/.test(id)) { if (id === "a-usd") e.target.dataset.tocado = "1"; recalcAporte(); }
   if (/^o-/.test(id)) recalcOp();
+  if (/^pl-/.test(id)) recalcPlan();
 });
 document.addEventListener("change", function (e) {
   var id = e.target.id || "";
@@ -1919,7 +2149,9 @@ document.addEventListener("change", function (e) {
 });
 document.addEventListener("keydown", function (e) { if (e.key === "Escape" && ui.pila.length) cerrarHoja(false); });
 window.addEventListener("hashchange", route);
-document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") traer(false); });
+document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") traer(false); else { guardarLocal(); if (cola.length) enviar(); } });
+window.addEventListener("pagehide", function () { guardarLocal(); });
+try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {}); } catch (e) {}
 window.addEventListener("online", function () { if (cola.length) enviar(); else traer(true); });
 
 /* ================================================================ arranque */
