@@ -3,7 +3,7 @@
 (function () {
 "use strict";
 
-var VERSION = "5.4.0";
+var VERSION = "5.5.0";
 /* Página de Claude (privada) que lee Zesty en modo consulta y arma el bloque para importar. */
 var PUENTE_ZESTY = "https://claude.ai/artifact/XyEVjdLN8kDC5aguke2WSX";
 var K = { datos: "patrimonio4.datos", con: "patrimonio4.conexion", cola: "patrimonio4.cola", base: "patrimonio4.base", pref: "patrimonio4.pref" };
@@ -1114,7 +1114,7 @@ function movHtml(m) {
 
 /* ---------- Estadísticas: resumen e historial */
 function vistaEstadisticas() {
-  var h = topBar("Estadísticas", "Resumen e historial") + '<div class="stack">' + banners();
+  var h = topBar("Estadísticas", "Total") + '<div class="stack">' + banners();
   h += '<div class="tabs2 t4" role="group" aria-label="Vista"><button type="button" aria-pressed="' + (ui.estTab === "resumen") + '" data-act="est-tab" data-v="resumen">Resumen</button><button type="button" aria-pressed="' + (ui.estTab === "plan") + '" data-act="est-tab" data-v="plan">Plan</button><button type="button" aria-pressed="' + (ui.estTab === "historial") + '" data-act="est-tab" data-v="historial">Historial</button><button type="button" aria-pressed="' + (ui.estTab === "anio") + '" data-act="est-tab" data-v="anio">Tu año</button></div>';
   h += ui.estTab === "plan" ? estPlan() : ui.estTab === "resumen" ? estResumen() : ui.estTab === "anio" ? estAnio() : estHistorial();
   return h + "</div>";
@@ -1203,6 +1203,13 @@ function estAnio() {
   h += '<section class="wr wr2"><p class="wr-k">De tu bolsillo</p><b class="wr-big num">' + pesos(fl) + '</b><p class="wr-l">aportaste en ' + y + ", " + pesos(fl / Math.max(1, HM.length)) + " al mes en promedio.</p>" +
     '<div class="wr-g"><div><b class="num">' + mesesAp.length + " de " + HM.length + "</b><span>meses con aportes</span></div>" + (mejorAp && mejorAp.flujo > 0 ? "<div><b>" + cap(MESES[+mejorAp.p.k.slice(5) - 1]) + "</b><span>tu mes más fuerte (" + oc(millones(mejorAp.flujo)) + ")</span></div>" : "") + "</div>" +
     (flPrev ? '<p class="wr-n">' + (fl >= flPrev ? "Aportaste " + pct(fl / flPrev - 1, 0) + " más que en " + prevY + "." : "Aportaste " + pct(1 - fl / flPrev, 0) + " menos que en " + prevY + ".") + "</p>" : "") + "</section>";
+  /* 2b. ingresos, vida y ahorro: une Gastos, Hogar y esta app */
+  var GR = null; try { GR = JSON.parse(lsGet("gastos.resumen") || "null"); } catch (e) {}
+  var mG = GR && GR.meses ? Object.keys(GR.meses).filter(function (m) { return m.slice(0, 4) === y && GR.meses[m].ing > 1000000; }) : [];
+  if (mG.length >= 2) {
+    var tG = function (k) { return sum(mG, function (m) { return n(GR.meses[m][k]); }); }, iG = tG("ing"), cG = tG("casa"), gG = tG("gasto") - cG, dG2 = tG("hip"), aG = sum(HM.filter(function (x) { return mG.indexOf(x.p.k) >= 0; }), function (x) { return x.flujo; });
+    h += '<section class="wr wr6"><p class="wr-k">De lo que ganaste</p><b class="wr-big num">' + pct(aG / iG, 0) + '</b><p class="wr-l">terminó invertido: ' + pesos(aG) + " de " + pesos(iG) + '.</p><div class="wr-bars">' + [["Tu gasto", gG], ["La casa", cG], ["Dividendo", dG2], ["Invertiste", aG]].map(function (x) { return '<div class="wr-bar"><span>' + x[0] + '</span><i><em style="width:' + Math.min(100, Math.max(0, 100 * x[1] / Math.max(gG, cG, dG2, aG, 1))).toFixed(1) + '%;background:#fff"></em></i><b class="num">' + pct(x[1] / iG, 0) + "</b></div>"; }).join("") + '</div><p class="wr-n">Con los ' + mG.length + " meses de " + y + " que tienen el sueldo anotado en Gastos." + (gG + cG + dG2 + aG > iG * 1.02 ? " Suma más de 100%: la diferencia salió de saldos que ya tenías." : "") + "</p></section>";
+  }
   /* 3. mercado */
   if (r && r.ret != null) {
     h += '<section class="wr wr3"><p class="wr-k">Lo que puso el mercado</p><b class="wr-big num ' + signo(r.res) + '">' + oc(conSigno(r.res)) + '</b><p class="wr-l">Rentabilidad de ' + quien + ": <b>" + pctSigno(r.ret) + "</b>, sin contar aportes.</p>" +
